@@ -658,3 +658,10 @@ button.directory-delete:not(.outline):not(.text-button) {background:#963d42; col
 .photo-moderation-card img { width: 100%; max-height: 180px; object-fit: contain; border-radius: 8px; background: var(--bg); }
 .photo-moderation-card .dialog-actions { flex-wrap: wrap; }
 #avatar-moderation { margin-top: 8px; }
+
+.travel-map-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 14px 0 8px; }
+.travel-map-tools .field { flex: 1 1 180px; margin: 0; min-width: 0; }
+.travel-map-tools .button { padding: 12px 14px; white-space: normal; }
+.travel-map { width: 100%; height: clamp(200px, 42dvh, 330px); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: white; }
+.travel-map-status { margin-top: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.travel-address > .muted { margin: 12px 0 0; }

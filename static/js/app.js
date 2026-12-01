@@ -402,7 +402,7 @@ const paymentLabels = {
 };
 
 function bookedVisitDetails(booking) {
-  const address = booking.address ? `<p><strong>${booking.mode === 'Выезд' ? 'Адрес выезда' : 'Адрес записи'}</strong> · ${esc(booking.address)}</p>` :
+  const address = booking.address ? `<p><strong>${booking.mode === 'Выезд' ? 'Адрес выезда' : 'Адрес записи'}</strong> · ${esc(booking.address)}${booking.address_source === 'manual' ? ' <small class="muted">(введён вручную)</small>' : ''}</p>` :
     booking.service_address ? `<p><strong>Адрес приёма</strong> · ${esc(booking.service_address)}</p>` : '';
   const phone = booking.contact_phone ? `<p><strong>Телефон специалиста</strong> · <a href="tel:${booking.contact_phone.replace(/[^+0-9]/g, '')}">${esc(booking.contact_phone)}</a></p>` : '';
   const instructions = booking.contact_instructions ? `<p class="visit-instructions"><strong>Инструкции</strong> · ${esc(booking.contact_instructions)}</p>` : '';
@@ -940,7 +940,7 @@ $('#logout').onclick = () => {
 $('#account').onclick=()=>{if(state.user){location.hash='dashboard';dashboard().catch(e=>toast(e.message, 'error'));}else login();};
 async function route(){const id=++catalogRequest;try{if(location.hash==='#dashboard'){await dashboard();}else{clearTimeout(dashboardRefreshTimer);stopNotificationPolling();await refreshCatalog();if(id!==catalogRequest)return;catalog();scheduleDashboardRefresh();if(location.hash==='#how')$('#how-section').scrollIntoView({behavior:'smooth'});if(location.hash==='#catalog-section')$('#catalog-section').scrollIntoView();}$$('[data-nav]').forEach(a=>a.classList.toggle('active',a.getAttribute('href')===(location.hash||'#catalog')));}catch(e){$('#chat').before(chatLauncher);$('#app').innerHTML=`<div class="empty" role="alert"><h2>Не удалось загрузить страницу</h2><p>${esc(e.message)}</p><button id="retry-page" class="button">Повторить загрузку</button></div>`;$('#retry-page').onclick=route;}}
 window.addEventListener('hashchange',route);
-(async()=>{try{const s=await api('/session');state.user=s.user;state.csrf=s.csrf;state.demoMode=s.demo_mode;
+(async()=>{try{const s=await api('/session');state.user=s.user;state.csrf=s.csrf;state.demoMode=s.demo_mode;state.yandexMapsKey=s.yandex_maps_key;
  if (state.demoMode) $('#site-mode').textContent = 'Демонстрационный проект · 2026. Примеры специалистов и отзывов вымышлены. Фото: Unsplash и Barber demo.';
  if (new URLSearchParams(location.search).has('payment_return')) dashboardMode='client';
  updateAccount();if(location.pathname==='/reset-password'){resetPasswordPage();}await route();}catch(e){$('#app').innerHTML=`<div class="empty"><h2>Не удалось загрузить приложение</h2><p>${esc(e.message)}</p><button class="button" onclick="location.reload()">Повторить</button></div>`;}})();

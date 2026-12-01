@@ -119,7 +119,8 @@ class BookingFlow {
     this.pendingConfirmation = false;
     this.error = '';
     this.notice = '';
-    this.fields = {address: '', note: '', quantity: 1};
+    this.fields = {note: '', quantity: 1};
+    this.travelAddress = {address:''};
   }
 
   get alive() { return activeBooking === this && Boolean($('#booking-flow')); }
@@ -145,7 +146,7 @@ class BookingFlow {
     $('#booking-service').onchange = e => {
       this.serviceId = Number(e.target.value);
       this.slots = [];
-      this.fields.address = '';
+      this.travelAddress = {address:''};
       this.renderCategoryLabels();
       this.resetChoice('Услуга изменена. Прежние дата и время сброшены — выберите новый слот.');
       this.step = this.ownProfile ? 1 : 2;
@@ -213,6 +214,8 @@ class BookingFlow {
     $('#service-visit').innerHTML = details ? serviceVisitDetails(details) : '';
     $('#booking-notice').textContent = this.notice;
     const content = $('#step-content');
+    this.disposeAddress?.();
+    this.disposeAddress = null;
     if (this.step === 1) {
       const s = this.specialist;
       content.innerHTML = `<h3 tabindex="-1">1. Выберите услугу</h3><p class="bio">${esc(s.bio)}</p>
@@ -302,7 +305,7 @@ class BookingFlow {
       <dl class="confirmation-summary"><div><dt>Специалист</dt><dd>${esc(this.specialist.name)}</dd></div><div><dt>Услуга</dt><dd>${esc(s.service)}</dd></div><div><dt>${this.dateOnly ? 'Дата' : 'Дата и время · UTC+3'}</dt><dd>${date(s.starts_at)}${this.dateOnly ? '' : ' · ' + time(s.starts_at)}</dd></div><div><dt>Продолжительность</dt><dd>${s.duration} мин</dd></div><div><dt>Формат</dt><dd>${esc(s.mode)}</dd></div><div><dt>Цена за участника</dt><dd>${money(s.price)}</dd></div></dl>
       <form id="book-form" class="booking-form">
       ${s.capacity > 1 ? `<label class="field">Количество участников<input name="quantity" type="number" min="1" max="${s.remaining}" value="${this.fields.quantity}" required></label>` : '<input name="quantity" type="hidden" value="1">'}
-      ${s.mode === 'Выезд' ? `<label class="field">Адрес выезда<input name="address" value="${esc(this.fields.address)}" placeholder="Улица, дом, квартира" minlength="5" maxlength="250" required></label>` : ''}
+      ${s.mode === 'Выезд' ? '<div class="travel-address"></div>' : ''}
       <label class="field">Комментарий (необязательно)<textarea name="note" maxlength="1000" placeholder="Что важно знать специалисту?">${esc(this.fields.note)}</textarea></label>
       <p class="form-error" role="alert"></p>
       <div class="booking-total"><span>Итого <strong id="total-price">${money(s.price * this.fields.quantity)}</strong></span><button id="confirm-booking" class="button" ${bookingBlocked ? 'disabled' : ''}>${this.pendingConfirmation ? 'Проверить запись' : state.user ? 'Подтвердить запись' : 'Войти и записаться'} →</button></div>
@@ -311,8 +314,13 @@ class BookingFlow {
     if (this.pendingConfirmation) {
       for (const field of form.querySelectorAll('input, textarea')) field.readOnly = true;
     }
+    const address = $('.travel-address', form);
+    if (address) this.disposeAddress = renderTravelAddress(address, this.travelAddress, selection => {
+      this.travelAddress = selection;
+      $('.form-error', form).textContent = '';
+    }, this.pendingConfirmation);
     form.oninput = () => {
-      this.fields = {address: form.elements.address?.value || '', note: form.elements.note.value, quantity: Number(form.elements.quantity.value)};
+      this.fields = {note: form.elements.note.value, quantity: Number(form.elements.quantity.value)};
       $('#total-price').textContent = money(s.price * this.fields.quantity);
     };
     form.onsubmit = e => { e.preventDefault(); this.submit(); };
@@ -338,15 +346,12 @@ class BookingFlow {
 
   async submit() {
     if (this.submitting || !this.slot) return;
+    if (this.slot.mode === 'Выезд' && !this.travelAddress.address.trim()) {
+      $('.form-error', $('#book-form')).textContent = 'Укажите точный адрес выезда перед подтверждением.';
+      return;
+    }
     if (!state.user) {
-      const form = $('#book-form');
-      if (form) {
-        this.fields = {
-          address: form.elements.address?.value || '',
-          note: form.elements.note.value,
-          quantity: Number(form.elements.quantity.value)
-        };
-      }
+      this.disposeAddress?.();
       const pending = {
         specialist: this.specialist,
         serviceId: this.serviceId,
@@ -354,6 +359,7 @@ class BookingFlow {
         slots: this.slots,
         categoryLabels: this.categoryLabels,
         fields: {...this.fields},
+        travelAddress: {...this.travelAddress},
         day: this.day,
         page: this.page
       };
@@ -363,6 +369,7 @@ class BookingFlow {
         resumed.slots = pending.slots;
         resumed.categoryLabels = pending.categoryLabels;
         resumed.fields = pending.fields;
+        resumed.travelAddress = pending.travelAddress;
         resumed.day = pending.day;
         resumed.page = pending.page;
         resumed.step = 3;
@@ -380,7 +387,8 @@ class BookingFlow {
     const payload = {...selection, service_id: this.serviceId, starts_at: snapshot.starts_at,
       duration: snapshot.duration, price: snapshot.price, mode: snapshot.mode,
       service_address: snapshot.service_address, ...this.fields,
-      address: snapshot.mode === 'Выезд' ? this.fields.address : ''};
+      address: snapshot.mode === 'Выезд' ? this.travelAddress.address.trim() : ''};
+    if (snapshot.mode === 'Выезд' && this.travelAddress.token) payload.address_token = this.travelAddress.token;
     if (this.submitting) return;
     this.submitting = true;
     let identity, saved;
@@ -394,6 +402,8 @@ class BookingFlow {
     }
     if (!this.alive) { this.submitting = false; return; }
     const checking = this.pendingConfirmation || saved !== null;
+    const addressField = $('.travel-address', $('#book-form'));
+    if (addressField) addressField.inert = true;
     $('#booking-service').disabled = true;
     $$('.booking-steps [data-step]').forEach(button => button.disabled = true);
     for (const field of $('#book-form').querySelectorAll('input, textarea')) field.readOnly = true;
@@ -445,4 +455,8 @@ class BookingFlow {
 
 }
 
-$('#modal').addEventListener('close', () => { if (!$('#modal').open) activeBooking = null; });
+$('#modal').addEventListener('close', () => {
+ if ($('#modal').open) return;
+ activeBooking?.disposeAddress?.();
+ activeBooking = null;
+});

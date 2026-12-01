@@ -200,8 +200,12 @@ def migrate_booking_details(connection):
     for name in ('service_address', 'contact_phone', 'contact_instructions'):
         if name not in columns:
             connection.execute(f'ALTER TABLE services ADD COLUMN {name} TEXT')
-    if 'service_details' not in {row['name'] for row in connection.execute('PRAGMA table_info(bookings)')}:
+    booking_columns = {row['name'] for row in connection.execute('PRAGMA table_info(bookings)')}
+    if 'service_details' not in booking_columns:
         connection.execute('ALTER TABLE bookings ADD COLUMN service_details TEXT')
+    if 'address_source' not in booking_columns:
+        connection.execute("""ALTER TABLE bookings ADD COLUMN address_source TEXT
+            CHECK(address_source IN ('manual','geocoded'))""")
 
 
 def migrate_notifications(connection):

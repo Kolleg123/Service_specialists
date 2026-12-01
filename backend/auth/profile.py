@@ -180,7 +180,7 @@ def retire_account(connection, user_id, current_time, *, admin=False, locked=Fal
     # Keep joins and foreign keys for shared history. No login or private account data survives.
     for table in ('idempotent_operations', 'notifications', 'searches', 'password_reset_tokens', 'specialist_applications'):
         connection.execute(f'DELETE FROM {table} WHERE user_id=?', (user_id,))
-    connection.execute('UPDATE bookings SET address=NULL,note=NULL WHERE user_id=?', (user_id,))
+    connection.execute('UPDATE bookings SET address=NULL,address_source=NULL,note=NULL WHERE user_id=?', (user_id,))
     connection.execute("""UPDATE support_requests SET sender_name=?,sender_email='',
         status=CASE WHEN status='pending' THEN 'cancelled' ELSE status END WHERE user_id=?""",
         (DELETED_NAME, user_id))

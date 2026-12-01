@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 from flask import Flask, jsonify, request, session, send_from_directory
 from werkzeug.security import generate_password_hash, check_password_hash
 from backend.bookings.payments import Payments
+from backend.bookings.travel_address import AddressError, TravelAddresses
 from backend.bookings.schedule import save_schedule, schedule_for
 from backend.bookings.service import BookingError, available_slots, create_booking
 from backend.bookings.lifecycle import (CUSTOMER_ROLES, booking_interval, booking_policy, cancellation_reason,
@@ -56,6 +57,8 @@ def create_app(test_config=None):
                       APP_BASE_URL=os.environ.get('APP_BASE_URL', 'http://127.0.0.1:5000'),
                       PASSWORD_RESET_TTL_MINUTES=30, PASSWORD_RESET_LIMIT=30, PASSWORD_RESET_WINDOW_MINUTES=60,
                       PASSWORD_RESET_IP_LIMIT=30, PASSWORD_RESET_GLOBAL_LIMIT=150)
+    app.config.update(YANDEX_MAPS_JS_KEY=os.environ.get('YANDEX_MAPS_JS_KEY', '').strip(),
+                      YANDEX_GEOCODER_KEY=os.environ.get('YANDEX_GEOCODER_KEY', '').strip())
     Payments.configure(app)
     configure(app, test_config)
     demo_mode = app.config['DEMO_MODE']
@@ -78,6 +81,7 @@ def create_app(test_config=None):
         return type(value) is int and 1 <= value < 2**63
 
     payments = Payments(app, db, now)
+    travel_addresses = TravelAddresses(app)
     delivery = RecoveryDelivery(app, db)
     register_admin_command(app, db)
 
@@ -170,6 +174,7 @@ def create_app(test_config=None):
     def request_too_large(_):
         return fail('Размер запроса не должен превышать 1 МБ', 413)
 
+    @app.errorhandler(AddressError)
     @app.errorhandler(IdempotencyError)
     @app.errorhandler(ModerationError)
     @app.errorhandler(ProfileError)
@@ -196,7 +201,7 @@ def create_app(test_config=None):
             user = session_user(c)
             profile = user_payload(c, user) if user else None
         response = jsonify(user=profile,
-                           csrf=session['csrf'], demo_mode=demo_mode)
+                           csrf=session['csrf'], demo_mode=demo_mode, yandex_maps_key=travel_addresses.map_key)
         response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -569,6 +574,12 @@ def create_app(test_config=None):
             return fail(str(error), error.status)
         return jsonify(slots=rows)
 
+    @app.post('/api/booking-address')
+    def booking_address():
+        response = jsonify(travel_addresses.lookup(request.get_json(), request.remote_addr or ''))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
     @app.post('/api/bookings')
     @auth(*CUSTOMER_ROLES)
     def book(user):
@@ -582,7 +593,7 @@ def create_app(test_config=None):
                 op = operation(c, user, 'booking')
                 result = op.previous()
                 if result is None:
-                    ident = create_booking(c, user['id'], data, now)
+                    ident = create_booking(c, user['id'], data, now, travel_addresses.validate)
                     result = op.save({'id': ident})
         except BookingError as error:
             return fail(str(error), error.status)
@@ -779,6 +790,7 @@ def create_app(test_config=None):
             details = row.pop('service_details')
             if role == 'admin':
                 row.pop('address')
+                row.pop('address_source')
                 row.pop('note')
             elif details is not None:
                 row.update(json.loads(details))

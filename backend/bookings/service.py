@@ -158,7 +158,7 @@ def _persist_slot(connection, slot):
         (service_id,booking_mode,starts_at,ends_at,capacity) VALUES(?,?,?,?,1)''', values).lastrowid
 
 
-def create_booking(connection, user_id, data, clock):
+def create_booking(connection, user_id, data, clock, validate_address):
     # The caller holds a write transaction across replay lookup, capacity and notifications.
     qty = data.get('quantity', 1)
     if type(qty) is not int or not 1 <= qty <= 50:
@@ -211,10 +211,10 @@ def create_booking(connection, user_id, data, clock):
     for key in ('starts_at', 'ends_at', 'duration', 'price', 'mode', 'service_address'):
         if key in data and data[key] != slot[key]:
             raise BookingError('Условия записи изменились. Проверьте услугу и время заново.', 409)
-    if slot['mode'] == 'Выезд' and len(address) < 5:
-        raise BookingError('Укажите адрес выезда специалиста')
-    if slot['mode'] != 'Выезд':
-        address = ''
+    if slot['mode'] == 'Выезд':
+        address, address_source = validate_address(address, data.get('address_token'))
+    else:
+        address, address_source = '', None
     if mode == 'manual':
         used = connection.execute('''SELECT COALESCE(SUM(quantity),0) FROM bookings
             WHERE slot_id=? AND status='confirmed' ''', (slot_id,)).fetchone()[0]
@@ -231,9 +231,9 @@ def create_booking(connection, user_id, data, clock):
         FROM services WHERE id=?''', (slot['service_id'],)).fetchone()
     details = {key: service[key] for key in ('mode', *CONTACT_FIELDS)}
     booking_id = connection.execute('''INSERT INTO bookings
-        (user_id,slot_id,quantity,address,note,status,created_at,total,service_details)
-        VALUES(?,?,?,?,?,'confirmed',?,?,?)''',
-        (user_id, slot_id, qty, address, note, current_time.isoformat(timespec='seconds'),
+        (user_id,slot_id,quantity,address,address_source,note,status,created_at,total,service_details)
+        VALUES(?,?,?,?,?,?,'confirmed',?,?,?)''',
+        (user_id, slot_id, qty, address, address_source, note, current_time.isoformat(timespec='seconds'),
          slot['price'] * qty, json.dumps(details, ensure_ascii=False))).lastrowid
     notify_booking(connection, booking_id, 'confirmed', current_time)
     return booking_id
