@@ -46,6 +46,7 @@ def test_slot_horizon_and_capacity_boundaries(tmp_path, monkeypatch):
         "duration": 15,
         "mode": "Группа",
         "category_id": "workshops",
+        "contact_phone": "+78332250000",
     })
     assert group.status_code == 201
     group_id = master.get("/api/master").json["services"][-1]["id"]

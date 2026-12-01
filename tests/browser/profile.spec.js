@@ -66,7 +66,7 @@ test('specialist updates their public name and photo, and admin removes only the
   await expect(admin.locator('.dashboard')).toBeVisible();
   expect((await post(admin, `/admin/specialist-applications/${applicationId}/decision`, {status:'approved'})).ok()).toBeTruthy();
   const offer = await post(page, '/master/services', {
-   title:'Проверка аватарки специалиста', price:500, duration:60, mode:'Выезд', category_id:'plumbing'
+   title:'Проверка аватарки специалиста', price:500, duration:60, mode:'Выезд', category_id:'plumbing', contact_phone:'+78332250000'
   });
   expect(offer.status()).toBe(201);
   const {id: serviceId} = await offer.json();

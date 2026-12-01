@@ -12,7 +12,7 @@ from tests.test_notifications import inbox
 
 APPLICATIONS = '/admin/service-applications'
 NEW_SERVICE = {'title': 'Проверка водоснабжения', 'price': 1100, 'duration': 60,
-               'mode': 'Онлайн', 'category_id': 'plumbing'}
+               'mode': 'Онлайн', 'category_id': 'plumbing', 'contact_phone': '+78332250000'}
 
 
 def submit(master, **changes):

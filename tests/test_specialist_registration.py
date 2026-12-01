@@ -101,7 +101,7 @@ def test_specialist_keeps_client_actions_and_cannot_book_own_service(app, monkey
     specialist_id = specialist.get('/api/session').json['user']['specialist_id']
     service_id = post(specialist, '/master/services', {'title': 'Урок английского', 'price': 500,
                                                      'duration': 60, 'mode': 'Онлайн',
-                                                     'category_id': 'english'}).json['id']
+                                                     'category_id': 'english', 'contact_phone': '+78332250000'}).json['id']
     assert post(admin, f'/admin/service-applications/{service_id}/decision', {'status': 'approved'}).status_code == 200
     starts_at = (app_module.now() + timedelta(days=2)).replace(hour=10).isoformat(timespec='minutes')
     assert post(specialist, '/master/slots', {'service_id': service_id, 'starts_at': starts_at}).status_code == 201

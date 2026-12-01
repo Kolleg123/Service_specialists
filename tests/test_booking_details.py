@@ -132,3 +132,15 @@ def test_legacy_international_phone_can_be_kept_during_edit(app):
     assert response.status_code == 200
     updated = next(item for item in master.get('/api/master').json['services'] if item['id'] == service['id'])
     assert updated['draft']['contact_phone'] == service['contact_phone']
+
+
+@pytest.mark.parametrize('phone', [None, '', '   ', '+7 (833) 225'])
+def test_phone_required_for_create_and_edit(app, phone):
+    master = client(app, 'master')
+    payload = {key: value for key, value in SERVICE.items() if key != 'contact_phone'}
+    if phone is not None:
+        payload['contact_phone'] = phone
+    for route in ('/master/services', '/master/services/1/edit'):
+        response = post(master, route, payload)
+        assert response.status_code == 400
+        assert 'телефон' in response.json['error']

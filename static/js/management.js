@@ -125,7 +125,7 @@ function serviceFormFields(service = {}) {
   <label class="field">Формат<select name="mode">${['Выезд','У специалиста','Онлайн','Группа'].map(mode =>
    `<option ${mode === service.mode ? 'selected' : ''}>${mode}</option>`).join('')}</select></label>
   <label class="field">Контактный телефон
-   <input name="contact_phone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="+7 (___) ___-__-__" value="${esc(service.contact_phone)}"></label>
+   <input name="contact_phone" type="tel" required inputmode="numeric" autocomplete="tel" placeholder="+7 (___) ___-__-__" value="${esc(service.contact_phone)}"></label>
   <label class="field service-address-field"><span>Адрес оказания услуги</span>
    <input name="service_address" minlength="5" maxlength="250" value="${esc(service.service_address)}">
    <small class="muted">Этот адрес увидят посетители каталога.</small></label>

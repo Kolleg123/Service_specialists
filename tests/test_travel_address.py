@@ -1,5 +1,6 @@
 import json
 from io import BytesIO
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -49,12 +50,13 @@ def test_server_verifies_and_saves_address_for_both_participants(app, monkeypatc
     visitor, customer, master = app.test_client(), client(app), client(app, 'master')
     session = visitor.get('/api/session').json
     assert session['yandex_maps_key'] == 'frontend-key' and 'server-only-key' not in str(session)
-    result = post(visitor, '/booking-address', {'query': 'Ленина, 10'})
+    result = post(visitor, '/booking-address', {'query': 'Ленина, 10', 'near': POINT})
     assert result.status_code == 200 and result.json['coordinates'] == POINT
     assert queries[0]['geocode'] == ['Ленина, 10'] and queries[0]['rspn'] == ['0']
     reverse = post(visitor, '/booking-address', {'coordinates': POINT})
     assert reverse.json['address'] == ADDRESS
     assert queries[1]['geocode'] == ['49.7000000,58.6000000'] and queries[1]['kind'] == ['house']
+    assert queries[1]['sco'] == ['longlat']
     payload = {'slot_id': bookable_slot(customer), 'address': ADDRESS}
     assert post(customer, '/bookings', payload).status_code == 400
     assert post(customer, '/bookings', {**payload, 'address_token': 'forged'}).status_code == 400
@@ -95,3 +97,54 @@ def test_maps_failure_allows_explicit_manual_address(app, monkeypatch, browser_f
     assert booking.status_code == 201
     row = next(item for item in customer.get('/api/dashboard').json['bookings'] if item['id'] == booking.json['id'])
     assert row['address_source'] == 'manual'
+
+
+def test_locality_centers_map_but_cannot_be_booked(app, monkeypatch):
+    queries = []
+    city = provider_response(kind='locality', house=False)
+    item = city['response']['GeoObjectCollection']['featureMember'][0]['GeoObject']
+    item['name'] = 'Казань'
+    item['Point']['pos'] = '49.12 55.79'
+    item['metaDataProperty']['GeocoderMetaData']['text'] = 'Россия, Республика Татарстан, Казань'
+
+    def fixture(url, timeout):
+        query = parse_qs(urlsplit(url).query)
+        queries.append(query)
+        reply = city if query['geocode'] == ['Казань'] else provider_response()
+        return BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr(travel_address, 'urlopen', fixture)
+    visitor = app.test_client()
+    result = post(visitor, '/booking-address', {'query': 'Казань'}).json
+    assert result == {'available': True, 'kind': 'locality', 'locality': 'Казань', 'coordinates': [55.79, 49.12]}
+    assert 'll' not in queries[0]
+    house = post(visitor, '/booking-address', {'query': 'улица Баумана, 10', 'near': result['coordinates']})
+    assert house.json['token']
+    assert queries[1]['ll'] == ['49.12,55.79']
+    assert queries[1]['rspn'] == ['0']
+
+
+def test_reverse_house_can_lack_textual_precision(app, monkeypatch):
+    reply = provider_response()
+    item = reply['response']['GeoObjectCollection']['featureMember'][0]['GeoObject']
+    del item['metaDataProperty']['GeocoderMetaData']['precision']
+    monkeypatch.setattr(travel_address, 'urlopen', lambda *args, **kwargs: BytesIO(json.dumps(reply).encode()))
+    visitor = app.test_client()
+    assert post(visitor, '/booking-address', {'coordinates': POINT}).json['address'] == ADDRESS
+    assert post(visitor, '/booking-address', {'query': ADDRESS}).status_code == 400
+    assert post(visitor, '/booking-address', {'coordinates': [58.61, 49.7]}).status_code == 400
+
+
+@pytest.mark.parametrize(('status', 'fallback'), [(400, False), (403, True), (429, True), (503, True)])
+def test_geocoder_status_explains_fallback_without_leaking_keys(app, monkeypatch, caplog, status, fallback):
+    def rejected(url, timeout):
+        raise HTTPError(url, status, 'provider error', {}, None)
+
+    monkeypatch.setattr(travel_address, 'urlopen', rejected)
+    response = post(app.test_client(), '/booking-address', {'coordinates': POINT})
+    assert response.status_code == (200 if fallback else 400)
+    if fallback:
+        assert response.json['available'] is False
+        assert response.json['reason'] and response.json['token']
+    assert f'HTTP {status}' in caplog.text
+    assert 'server-only-key' not in caplog.text + response.get_data(as_text=True)

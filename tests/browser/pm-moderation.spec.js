@@ -28,6 +28,7 @@ test('service applications are private until approval and decisions reach the ma
     const form = page.locator('#service-form');
     await form.getByLabel('Название').fill(title);
     await form.getByLabel('Стоимость').fill('800');
+    await form.getByLabel('Контактный телефон').fill('+78332250000');
     await form.locator('select[name=category_group]').selectOption('home-repair');
     await form.getByRole('button', {name:/Категория услуги —/}).click();
     const menu = page.locator('.select-popup:popover-open');
@@ -101,6 +102,7 @@ test('open moderation and service tabs refresh without reloading', async ({ brow
     const form = master.locator('#service-form');
     await form.getByLabel('Название').fill(title);
     await form.getByLabel('Стоимость').fill('900');
+    await form.getByLabel('Контактный телефон').fill('+78332250000');
     await form.locator('select[name=category_id]').selectOption('plumbing');
     await form.getByRole('button', { name: 'Добавить услугу' }).click();
     const service = master.locator('.service-row').filter({ hasText: title });

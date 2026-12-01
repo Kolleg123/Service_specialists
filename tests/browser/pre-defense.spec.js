@@ -46,6 +46,7 @@ for (const width of [1440, 768, 390]) {
   expect(await form.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   if (width === 390) {
    const phone = form.getByLabel('Контактный телефон');
+   expect(await phone.evaluate(el => el.validity.valueMissing)).toBe(true);
    await phone.pressSequentially('8a3322');
    await expect(phone).toHaveValue('+7 (833) 22');
    expect(await phone.evaluate(el => el.validity.valid)).toBe(false);
@@ -67,10 +68,10 @@ test('Yandex Maps search, click and marker movement update the verified address'
   contentType:'application/javascript', body:`
    class EventMap {
     constructor(container) {
-     this.geoObjects = {items:[], getLength() {return this.items.length;}, add(item) {this.items.push(item);}};
+     this.geoObjects = {items:[], getLength() {return this.items.length;}, add(item) {this.items.push(item);}, remove(item) {this.items = this.items.filter(value => value !== item);}};
      this.events = {add:(_, fn) => container.onclick = () => fn({get:() => [58.6, 49.7]})};
     }
-    setCenter() {}
+    setCenter(point, zoom) {window.testMapCenter = {point, zoom};}
     destroy() {}
    }
    class Placemark {
@@ -88,6 +89,10 @@ test('Yandex Maps search, click and marker movement update the verified address'
   const body = route.request().postDataJSON();
   lookups.push(body);
   if (body.query === 'Ленина') return route.fulfill({status:400, json:{error:'Нужен номер дома'}});
+  if (body.query === 'Казань') return route.fulfill({json:{available:true, kind:'locality',
+   locality:'Казань', coordinates:[55.79, 49.12]}});
+  if (body.query === 'улица Баумана, 10') return route.fulfill({json:{available:true, kind:'house',
+   address:'Казань, улица Баумана, 10', coordinates:[55.79, 49.11], token:'map-fixture'}});
   return route.fulfill({json:{available:true, address:`Киров, улица Ленина, ${lookups.length}`,
    coordinates:body.coordinates || [58.6, 49.7], token:'map-fixture'}});
  });
@@ -107,8 +112,20 @@ test('Yandex Maps search, click and marker movement update the verified address'
  await expect(page.locator('.travel-map-status')).toContainText('Киров, улица Ленина, 3');
  await page.evaluate(() => window.moveTestMarker());
  await expect(page.locator('.travel-map-status')).toContainText('Киров, улица Ленина, 4');
+ await expect(page.locator('.travel-map')).toBeVisible();
+ await expect(page.getByLabel('Адрес выезда', {exact:true})).toHaveCount(0);
+ await search.fill('Казань');
+ await search.press('Enter');
+ await expect(page.locator('.travel-map-status')).toContainText('Казань · Введите улицу');
+ expect(await page.evaluate(() => window.testMapCenter)).toEqual({point:[55.79, 49.12], zoom:12});
+ await page.locator('#confirm-booking').click();
+ await expect(page.locator('#book-form [role=alert]')).toContainText('Укажите точный адрес');
+ await search.fill('улица Баумана, 10');
+ await search.press('Enter');
+ await expect(page.locator('.travel-map-status')).toContainText('Казань, улица Баумана, 10');
  expect(lookups).toEqual([{query:'Ленина'}, {query:'Ленина, 10'},
-  {coordinates:[58.6, 49.7]}, {coordinates:[58.61, 49.71]}]);
+  {coordinates:[58.6, 49.7]}, {coordinates:[58.61, 49.71]}, {query:'Казань'},
+  {query:'улица Баумана, 10', near:[55.79, 49.12]}]);
 });
 
 test('failed map download allows manual input only after the failure', async ({page}) => {
