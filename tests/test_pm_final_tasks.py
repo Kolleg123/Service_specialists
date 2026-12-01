@@ -180,6 +180,8 @@ def test_test_payment_retry_status_webhooks_and_refund(tmp_path):
     for tab in (customer, teacher, admin):
         assert booking_status(tab)['payment'] == {'status': 'succeeded', 'can_pay': False}
     assert post(teacher, '/master/bookings/cancel-all', {'confirm': True, 'ids': [ident]}).status_code == 200
+    for key in ('pay-again', 'new-key-after-cancel'):
+        assert submit(customer, path, {}, key).status_code == 409
     assert webhook(second, 'payment.succeeded').status_code == 200
     assert webhook(second, 'payment.succeeded').status_code == 200
     assert len(provider.refunds) == 1
@@ -243,3 +245,33 @@ def test_booking_requires_key_and_cancelling_allows_new_group_booking(tmp_path):
     assert submit(customer, '/bookings', data, key).json == first.json
     new_booking = submit(customer, '/bookings', data, 'after-cancellation')
     assert new_booking.status_code == 201 and new_booking.json != first.json
+
+
+def test_cancel_hides_pending_payment_and_late_success_is_refunded(tmp_path):
+    provider = TestProvider()
+    secret = 'fixture-webhook-secret'.ljust(32, '0')
+    app = setup(tmp_path, DEMO_MODE=True, YOOKASSA_API=provider, PAYMENTS_ENABLED=True,
+                YOOKASSA_SHOP_ID='100500', YOOKASSA_SECRET_KEY='test_fixture',
+                YOOKASSA_RETURN_URL='http://127.0.0.1:5000/?payment_return=1#dashboard', YOOKASSA_WEBHOOK_TOKEN=secret)
+    customer = client(app, 'client')
+    teacher = client(app, 'teacher')
+    slot = next(s for s in customer.get('/api/slots/4').json['slots'] if s['capacity'] == 6)
+    ident = post(customer, '/bookings', {'slot_id': slot['id']}).json['id']
+    path = f'/bookings/{ident}/payment'
+    assert submit(customer, path, {}, 'pay-cancel').status_code == 503
+    with sqlite3.connect(app.config['DATABASE']) as connection:
+        connection.execute('UPDATE booking_payments SET next_check_at=0')
+    assert submit(customer, path, {}, 'pay-cancel').json['status'] == 'pending'
+    assert post(teacher, '/master/bookings/cancel-all', {'confirm': True, 'ids': [ident]}).status_code == 200
+    assert submit(customer, path, {}, 'pay-cancel').status_code == 409
+    booking = next(b for b in customer.get('/api/dashboard').json['bookings'] if b['id'] == ident)
+    assert booking['payment'] is None
+    with sqlite3.connect(app.config['DATABASE']) as connection:
+        assert connection.execute('SELECT status FROM booking_payments').fetchone()[0] == 'pending'
+    payment, = provider.payments.values()
+    payment['status'] = 'succeeded'
+    response = app.test_client().post('/api/payments/yookassa/' + secret, json={
+        'type': 'notification', 'event': 'payment.succeeded', 'object': {'id': payment['id']}
+    })
+    assert response.status_code == 200
+    assert len(provider.refunds) == 1
