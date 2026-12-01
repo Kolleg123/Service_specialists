@@ -234,3 +234,28 @@ def test_legacy_users_table_gets_stable_username_without_losing_account_data(tmp
         assert connection.execute(
             "SELECT COUNT(*) FROM users WHERE username='old.login'"
         ).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize('conflict', [False, True])
+def test_normalize_legacy_slots_preserves_booking_links(tmp_path, conflict):
+    path = tmp_path / 'old-slots.sqlite'
+    initialize(path)
+    before = snapshot(path)
+    with connect(path) as c:
+        c.execute('ALTER TABLE slots ADD COLUMN specialist_id INTEGER REFERENCES specialists(id)')
+        c.execute('UPDATE slots SET specialist_id=(SELECT specialist_id FROM services WHERE id=slots.service_id)')
+        c.execute('CREATE INDEX slot_specialist ON slots(specialist_id,starts_at)')
+        if conflict:
+            c.execute('UPDATE slots SET specialist_id=2 WHERE id=1')
+    if conflict:
+        with pytest.raises(ValueError, match='Проверьте слоты: 1'):
+            initialize(path)
+        with connect(path) as c:
+            assert c.execute('SELECT specialist_id FROM slots WHERE id=1').fetchone()[0] == 2
+    else:
+        initialize(path)
+        initialize(path)
+        assert snapshot(path) == before
+        with connect(path) as c:
+            assert not c.execute('PRAGMA foreign_key_check').fetchall()
+            assert c.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'

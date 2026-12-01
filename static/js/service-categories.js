@@ -48,9 +48,9 @@ function bindCatalogCategories() {
 function serviceCategoryFields() {
  return `<label class="field">Направление<select name="category_group"></select></label>
   ${HTMLElement.prototype.showPopover ? '' : '<label class="field">Поиск категории<input type="search" data-category-search placeholder="Например, сантехника"></label>'}
-  <label class="field">Категория услуги<select name="category_id" required></select>
-   <span class="form-error category-unavailable" role="status"></span></label>
-  <button type="button" class="text-button" data-suggest-category>Не нашли нужную категорию?</button>`;
+  <div class="service-category-field"><label class="field">Категория услуги<select name="category_id" required></select></label>
+   <span class="form-error category-unavailable" role="status"></span>
+   <button type="button" class="text-button" data-suggest-category>Не нашли нужную категорию?</button></div>`;
 }
 
 function bindServiceCategories(form, groups, initialCategory) {

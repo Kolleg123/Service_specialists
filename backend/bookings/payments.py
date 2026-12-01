@@ -141,6 +141,8 @@ class Payments:
                 JOIN slots s ON s.id=b.slot_id WHERE b.id=? AND b.user_id=?''', (booking_id, user_id)).fetchone()
             if not booking:
                 raise PaymentError('Запись не найдена', 404)
+            if booking['status'] == 'cancelled':
+                raise PaymentError('Отменённую запись нельзя оплатить', 409)
             operation = Operation(connection, user_id, 'payment', operation_key, {'booking_id': booking_id})
             previous = operation.previous()
             if previous:
@@ -227,26 +229,31 @@ class Payments:
             connection.execute('UPDATE booking_payments SET next_check_at=? WHERE id=?',
                                (timestamp + POLL_SECONDS, payment_id))
 
-        if row['status'] == 'creating' and timestamp - row['created_at'] < RETRY_WINDOW:
-            try:
-                remote = self.api.call('payments', {
-                    'amount': self.amount(row), 'capture': True, 'payment_method_data': {'type': 'bank_card'},
-                    'confirmation': {'type': 'redirect', 'return_url': row['return_url']},
-                    'description': f"Свободно. Тестовая оплата записи №{row['booking_id']}",
-                    'metadata': {'attempt': row['id'], 'booking': str(row['booking_id'])}
-                }, row['id'])
-            except PaymentError as error:
-                if error.upstream_status != 400:
-                    raise
-                with self.db() as connection:
-                    changed = connection.execute("""UPDATE booking_payments SET status='failed'
-                        WHERE id=? AND status='creating' AND provider_id IS NULL""", (payment_id,)).rowcount
-                    if changed:
-                        self.notify(connection, row, 'payment_failed')
-                if interactive and changed:
-                    raise PaymentError('ЮKassa отклонила создание платежа. Проверьте настройки тестового магазина.', 502)
-            else:
-                row = self.store_payment(remote, payment_id)
+            # Keep cancellation and the first provider call ordered. Polling known
+            # payment IDs and refunds can run outside the write transaction.
+            created = None
+            rejected = False
+            if (row['status'] == 'creating' and row['booking_status'] == 'confirmed'
+                    and timestamp - row['created_at'] < RETRY_WINDOW):
+                try:
+                    created = self.api.call('payments', {
+                        'amount': self.amount(row), 'capture': True, 'payment_method_data': {'type': 'bank_card'},
+                        'confirmation': {'type': 'redirect', 'return_url': row['return_url']},
+                        'description': f"Свободно. Тестовая оплата записи №{row['booking_id']}",
+                        'metadata': {'attempt': row['id'], 'booking': str(row['booking_id'])}
+                    }, row['id'])
+                except PaymentError as error:
+                    if error.upstream_status != 400:
+                        # Keep the polling delay even when the outcome is uncertain.
+                        connection.commit()
+                        raise
+                    connection.execute("UPDATE booking_payments SET status='failed' WHERE id=?", (payment_id,))
+                    self.notify(connection, row, 'payment_failed')
+                    rejected = True
+        if rejected and interactive:
+            raise PaymentError('ЮKassa отклонила создание платежа. Проверьте настройки тестового магазина.', 502)
+        if created is not None:
+            row = self.store_payment(created, payment_id)
         elif row['status'] in ('pending', 'waiting_for_capture'):
             remote = self.api.call('payments/' + row['provider_id'])
             if remote.get('id') != row['provider_id']:
@@ -303,10 +310,10 @@ class Payments:
         timestamp = int(time.time())
         with self.db() as connection:
             ids = [row['id'] for row in connection.execute(f'''SELECT p.id FROM booking_payments p
-                JOIN bookings b ON b.id=p.booking_id JOIN slots s ON s.id=b.slot_id
+                JOIN bookings b ON b.id=p.booking_id JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
                 WHERE ({where}) AND p.shop_id=? AND p.next_check_at<=? AND (
                     p.status IN ('pending','waiting_for_capture')
-                    OR (p.status='creating' AND p.created_at>?)
+                    OR (p.status='creating' AND b.status='confirmed' AND p.created_at>?)
                     OR (p.status='succeeded' AND b.status='cancelled'
                         AND COALESCE(p.refund_status,'') NOT IN ('succeeded','canceled')
                         AND (p.refund_id IS NOT NULL OR p.refund_started_at IS NULL OR p.refund_started_at>?)))
@@ -323,8 +330,8 @@ class Payments:
         state = booking['refund_status'] or booking['payment_status']
         if booking['refund_status']:
             state = 'refund_' + state
-        if booking['payment_status'] == 'succeeded' and booking['status'] == 'cancelled' and not booking['refund_status']:
-            state = 'refund_pending'
+        if booking['status'] == 'cancelled' and state not in ('succeeded', 'refund_pending', 'refund_succeeded', 'refund_canceled'):
+            return None
         if ((state == 'creating' and timestamp - booking['payment_created'] >= RETRY_WINDOW)
                 or (state == 'refund_pending' and booking['refund_started'] and not booking['provider_refund_id']
                     and timestamp - booking['refund_started'] >= RETRY_WINDOW)):

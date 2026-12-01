@@ -1,6 +1,7 @@
 """Profile updates and account retirement while retaining shared booking history."""
 import re
 import warnings
+from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
@@ -76,29 +77,52 @@ def validate_avatar(upload):
                 image.verify()
             upload.stream.seek(0)
             with Image.open(upload.stream, formats=[image_type[0]]) as image:
-                decoded_pixels = 0
-                for index in range(getattr(image, 'n_frames', 1)):
-                    image.seek(index)
-                    decoded_pixels += image.width * image.height
-                    if decoded_pixels > 24_000_000:
-                        raise ProfileError('Изображение слишком большое для аватарки', 415)
-                    image.load()
+                if max(image.size) > 4000 or image.width * image.height > 16_000_000:
+                    raise ProfileError('Изображение слишком большое для аватарки', 415)
+                if getattr(image, 'n_frames', 1) != 1:
+                    raise ProfileError('Загрузите одно неподвижное изображение', 415)
+                image.load()
+                # Re-encode pixels without the upload's metadata or trailing bytes.
+                pixels = image.convert('RGBA' if image_type[0] != 'JPEG' else 'RGB')
+                pixels.info.clear()
+                encoded = BytesIO()
+                pixels.save(encoded, format=image_type[0])
     except (UnidentifiedImageError, OSError, SyntaxError, EOFError, Image.DecompressionBombError,
             Image.DecompressionBombWarning) as error:
         raise ProfileError('Файл повреждён или его формат не соответствует расширению', 415) from error
-    upload.stream.seek(0)
-    return extension
+    if encoded.tell() > 5 * 1024 * 1024:
+        raise ProfileError('Изображение слишком большое после обработки', 415)
+    return extension, encoded.getbuffer()
 
 
-def set_avatar(connection, user_id, url):
-    connection.execute('BEGIN IMMEDIATE')
-    user = account(connection, user_id)
-    if not user:
-        raise ProfileError('Войдите в личный кабинет', 401)
-    specialist = connection.execute('SELECT photo FROM specialists WHERE id=?', (user['specialist_id'],)).fetchone()
-    connection.execute('UPDATE users SET avatar=? WHERE id=?', (url, user_id))
-    connection.execute('UPDATE specialists SET photo=? WHERE id=?', (url, user['specialist_id']))
-    return user['avatar'], specialist['photo'] if specialist else None
+def photo_submission(connection, specialist_id):
+    return connection.execute('''SELECT id,url,status,reason FROM specialist_photos
+        WHERE specialist_id=?''', (specialist_id,)).fetchone()
+
+
+def take_photo_submission(connection, specialist_id):
+    previous = photo_submission(connection, specialist_id)
+    connection.execute('DELETE FROM specialist_photos WHERE specialist_id=?', (specialist_id,))
+    return previous['url'] if previous else None
+
+
+def set_avatar(connection, user, url, current_time):
+    specialist_id = user['specialist_id'] if user['role'] == 'master' else None
+    if specialist_id is not None:
+        specialist = connection.execute('SELECT photo FROM specialists WHERE id=? AND deleted=0',
+                                        (specialist_id,)).fetchone()
+        if not specialist:
+            raise ProfileError('Профиль специалиста не найден', 404)
+        previous = take_photo_submission(connection, specialist_id)
+        if url:
+            connection.execute('''INSERT INTO specialist_photos(specialist_id,user_id,url,created_at)
+                VALUES(?,?,?,?)''', (specialist_id, user['id'], url, current_time.isoformat(timespec='seconds')))
+            return (previous,)
+        connection.execute('UPDATE specialists SET photo=? WHERE id=?', (DEFAULT_PHOTO, specialist_id))
+        connection.execute('UPDATE users SET avatar=NULL WHERE id=?', (user['id'],))
+        return previous, specialist['photo'], user['avatar']
+    connection.execute('UPDATE users SET avatar=? WHERE id=?', (url, user['id']))
+    return (user['avatar'],)
 
 
 def remove_unused_avatars(connection, directory, candidates):
@@ -106,8 +130,9 @@ def remove_unused_avatars(connection, directory, candidates):
         name = url.removeprefix('/uploads/')
         if url == name or not AVATAR_NAME.fullmatch(name):
             continue
-        if connection.execute('SELECT 1 FROM users WHERE avatar=? UNION ALL SELECT 1 FROM specialists WHERE photo=?',
-                              (url, url)).fetchone():
+        if connection.execute('''SELECT 1 FROM users WHERE avatar=? UNION ALL
+                SELECT 1 FROM specialists WHERE photo=? UNION ALL SELECT 1 FROM specialist_photos WHERE url=?''',
+                              (url, url, url)).fetchone():
             continue
         (directory / name).unlink(missing_ok=True)
 
@@ -117,10 +142,10 @@ def retire_specialist(connection, specialist_id, *, remove_identity=False):
                                     (specialist_id,)).fetchone()
     if not specialist:
         raise ProfileError('Специалист не найден', 404)
-    if connection.execute("""SELECT 1 FROM bookings b JOIN slots s ON s.id=b.slot_id
-            WHERE s.specialist_id=? AND b.status='confirmed' LIMIT 1""", (specialist_id,)).fetchone():
+    if connection.execute("""SELECT 1 FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
+            WHERE v.specialist_id=? AND b.status='confirmed' LIMIT 1""", (specialist_id,)).fetchone():
         raise ProfileError('Сначала отмените предстоящие записи специалиста и завершите прошедшие', 409)
-    connection.execute('UPDATE slots SET active=0 WHERE specialist_id=?', (specialist_id,))
+    connection.execute('UPDATE slots SET active=0 WHERE service_id IN (SELECT id FROM services WHERE specialist_id=?)', (specialist_id,))
     connection.execute('UPDATE services SET active=0,deleted=1,revision=revision+1 WHERE specialist_id=? AND deleted=0',
                        (specialist_id,))
     connection.execute('DELETE FROM specialist_schedules WHERE specialist_id=?', (specialist_id,))
@@ -131,7 +156,7 @@ def retire_specialist(connection, specialist_id, *, remove_identity=False):
             WHERE id=?''', (DELETED_NAME, specialist_id))
     connection.execute("UPDATE users SET role='client',specialist_id=NULL WHERE specialist_id=? AND role='master'",
                        (specialist_id,))
-    return specialist['photo']
+    return specialist['photo'], take_photo_submission(connection, specialist_id)
 
 
 def retire_account(connection, user_id, current_time, *, admin=False, locked=False):
@@ -148,17 +173,17 @@ def retire_account(connection, user_id, current_time, *, admin=False, locked=Fal
     if any(admin or booking_interval(booking)[1] > current_time for booking in bookings):
         raise ProfileError('Сначала отмените предстоящие записи и дождитесь окончания текущих', 409)
 
-    photo = None
+    photos = ()
     if user['specialist_id'] is not None:
-        photo = retire_specialist(connection, user['specialist_id'], remove_identity=True)
+        photos = retire_specialist(connection, user['specialist_id'], remove_identity=True)
 
     # Keep joins and foreign keys for shared history. No login or private account data survives.
     for table in ('idempotent_operations', 'notifications', 'searches', 'password_reset_tokens', 'specialist_applications'):
         connection.execute(f'DELETE FROM {table} WHERE user_id=?', (user_id,))
-    connection.execute('UPDATE bookings SET address=NULL,note=NULL WHERE user_id=?', (user_id,))
+    connection.execute('UPDATE bookings SET address=NULL,address_source=NULL,note=NULL WHERE user_id=?', (user_id,))
     connection.execute("""UPDATE support_requests SET sender_name=?,sender_email='',
         status=CASE WHEN status='pending' THEN 'cancelled' ELSE status END WHERE user_id=?""",
         (DELETED_NAME, user_id))
     connection.execute("""UPDATE users SET name=?,username=NULL,email=NULL,password='',role='deleted',
         avatar=NULL,specialist_id=NULL WHERE id=?""", (DELETED_NAME, user_id))
-    return user['avatar'], photo
+    return (user['avatar'], *photos)

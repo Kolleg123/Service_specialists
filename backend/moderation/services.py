@@ -1,6 +1,7 @@
 """Public visibility and moderation of new services and edits."""
 import json
 import re
+from backend.auth.phone import normalize_phone
 
 
 PUBLIC_SERVICE = "p.active=1 AND v.active=1 AND v.deleted=0 AND v.moderation_status='approved'"
@@ -34,7 +35,7 @@ def service_fields(connection, data, existing=None):
         ('contact_phone', 'контактный телефон', 32),
         ('contact_instructions', 'инструкции для клиента', 1000),
     ):
-        value = data.get(key, previous.get(key))
+        value = data.get(key) if key == 'contact_phone' else data.get(key, previous.get(key))
         if value is not None and (not isinstance(value, str) or len(value.strip()) > limit):
             raise ModerationError(f'Проверьте поле «{label}» (до {limit} символов)')
         fields[key] = (value.strip() or None) if value is not None else None
@@ -47,9 +48,13 @@ def service_fields(connection, data, existing=None):
               'service_address' in data or previous.get('mode') != mode)):
         raise ModerationError('Укажите адрес оказания услуги (от 5 до 250 символов)')
     phone = fields['contact_phone']
-    if phone and (not re.fullmatch(r'\+?[0-9][0-9 ().-]*', phone)
-                  or not 7 <= sum(char.isdigit() for char in phone) <= 15):
-        raise ModerationError('Укажите корректный контактный телефон (от 7 до 15 цифр)')
+    if not phone:
+        raise ModerationError('Укажите контактный телефон')
+    normalized = normalize_phone(phone)
+    if normalized:
+        fields['contact_phone'] = normalized
+    elif phone != previous.get('contact_phone') or not re.fullmatch(r'\+1 \([2-9][0-9]{2}\) [2-9][0-9]{2}-[0-9]{4}', phone):
+        raise ModerationError('Укажите российский номер телефона в формате +7 (___) ___-__-__')
     return fields
 
 

@@ -53,8 +53,8 @@ def cancellation_reason(data):
 
 
 def upcoming_master_bookings(connection, user, current_time):
-    rows = connection.execute("""SELECT b.id,s.starts_at FROM bookings b JOIN slots s ON s.id=b.slot_id
-        WHERE s.specialist_id=? AND b.status='confirmed' ORDER BY b.id""", (user['specialist_id'],))
+    rows = connection.execute("""SELECT b.id,s.starts_at FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
+        WHERE v.specialist_id=? AND b.status='confirmed' ORDER BY b.id""", (user['specialist_id'],))
     return [row['id'] for row in rows if parse_start(row['starts_at']) > current_time]
 
 
@@ -78,7 +78,7 @@ def transition_booking(connection, user, booking_id, action, clock, reason=None)
     connection.execute('BEGIN IMMEDIATE')
     if not 1 <= booking_id < 2**63:
         raise BookingError('Запись не найдена', 404)
-    booking = connection.execute('''SELECT b.*,s.starts_at,s.ends_at slot_ends_at,s.specialist_id,v.duration
+    booking = connection.execute('''SELECT b.*,s.starts_at,s.ends_at slot_ends_at,v.specialist_id,v.duration
         FROM bookings b JOIN slots s ON s.id=b.slot_id
         JOIN services v ON v.id=s.service_id WHERE b.id=?''', (booking_id,)).fetchone()
     if not booking:

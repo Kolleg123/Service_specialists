@@ -1,3 +1,47 @@
+const photoStatuses = {pending:'На проверке', approved:'Одобрено', rejected:'Отклонено'};
+
+function photoStatus(photo) {
+ if (!photo) return '';
+ return `<span class="badge ${photo.status}">${photoStatuses[photo.status]}</span>` +
+  (photo.reason ? `<p class="muted">${esc(photo.reason)}</p>` : '');
+}
+
+function renderPhotoModeration(root, photos) {
+ root.innerHTML = '<h2>Модерация фотографий</h2>' + (photos.length ? photos.map(photo => `
+  <article class="panel photo-moderation-card">
+   <img src="${esc(photo.url)}" alt="Фото специалиста ${esc(photo.specialist)}" loading="lazy">
+   <div><h3>${esc(photo.specialist)}</h3>${photoStatus(photo)}
+    ${photo.status === 'pending' ? `<form data-photo-decision="${photo.id}">
+     <label class="field">Причина отклонения<textarea name="reason" maxlength="500"></textarea></label>
+     <div class="dialog-actions"><button type="submit" class="button pale" value="approved">Одобрить</button>
+      <button type="submit" class="button outline" value="rejected">Отклонить</button></div>
+     <p class="form-error" role="alert"></p>
+    </form>` : ''}
+   </div>
+  </article>`).join('') : '<div class="empty">Фотографий на проверке пока нет.</div>');
+ for (const form of $$('[data-photo-decision]', root)) {
+  form.onsubmit = async event => {
+   event.preventDefault();
+   const button = event.submitter;
+   if (!button || form.hasAttribute('aria-busy')) return;
+   form.setAttribute('aria-busy', 'true');
+   $$('button', form).forEach(item => item.disabled = true);
+   try {
+    await api(`/admin/photos/${form.dataset.photoDecision}/decision`, {
+     status:button.value, reason:form.elements.reason.value
+    });
+    toast('Решение сохранено', 'success');
+    await dashboard();
+   } catch (error) {
+    $('.form-error', form).textContent = error.message;
+   } finally {
+    form.removeAttribute('aria-busy');
+    $$('button', form).forEach(item => item.disabled = false);
+   }
+  };
+ }
+}
+
 function renderAccountProfile(root, user) {
  const avatar = user.avatar ? `<img src="${esc(user.avatar)}" alt="">` : `<span>${esc(user.name[0])}</span>`;
  root.innerHTML = `<div class="panel profile-settings">
@@ -17,6 +61,8 @@ function renderAccountProfile(root, user) {
       <button class="button" type="submit" disabled>Сохранить фото</button>
       <p class="form-error" role="alert"></p>
      </form>
+     <div id="avatar-moderation" aria-live="polite">${photoStatus(user.photo_submission)}</div>
+     <button id="remove-avatar" class="text-button danger" type="button" ${user.avatar || user.photo_submission ? '' : 'hidden'}>Удалить фото</button>
    </div></section>
    <section><h3>Личные данные</h3>
     <div id="profile-view" class="profile-view">
@@ -45,6 +91,23 @@ function renderAccountProfile(root, user) {
  </div>`;
 
  const avatarForm = $('#avatar-form', root);
+ const removeAvatar = $('#remove-avatar', root);
+ const moderation = $('#avatar-moderation', root);
+ const syncAvatar = () => {
+  const {avatar, photo_submission: photo} = state.user;
+  moderation.innerHTML = photoStatus(photo);
+  removeAvatar.hidden = !avatar && !photo;
+  currentAvatar = avatar ? `<img src="${esc(avatar)}" alt="">` : `<span>${esc(state.user.name[0])}</span>`;
+  preview.innerHTML = currentAvatar;
+ };
+ removeAvatar.onclick = () => managementConfirmation(
+  'Удалить фото профиля?', 'Текущее фото и заявка на модерацию будут удалены.', false, async () => {
+   const result = await api('/profile/avatar', undefined, 'DELETE');
+   state.user = result.user; state.csrf = result.csrf; updateAccount();
+   await dashboard();
+   return 'Фото удалено';
+  });
+
  const avatarFile = $('#avatar-file', avatarForm);
  const preview = $('#avatar-preview', root);
  const zoomControl = $('#avatar-zoom', avatarForm);
@@ -169,12 +232,11 @@ function renderAccountProfile(root, user) {
    const result = await api('/profile/avatar', formData, 'POST');
    if (state.user?.id !== userId) return;
    state.user = result.user; state.csrf = result.csrf; updateAccount();
-   toast('Фото профиля обновлено', 'success');
+   toast(state.user.photo_submission ? 'Фото отправлено на проверку' : 'Фото профиля обновлено', 'success');
    image = null; avatarFile.value = ''; zoomControl.value = '1'; zoomControl.disabled = true;
    saveAvatar.disabled = true;
    hint.hidden = true;
-   currentAvatar = state.user.avatar ? `<img src="${esc(state.user.avatar)}" alt="">` : `<span>${esc(state.user.name[0])}</span>`;
-   preview.innerHTML = currentAvatar;
+   syncAvatar();
   } catch (error) { errorAvatar.textContent = error.message; }
   finally {
    avatarFile.disabled = false;

@@ -66,7 +66,7 @@ test('specialist updates their public name and photo, and admin removes only the
   await expect(admin.locator('.dashboard')).toBeVisible();
   expect((await post(admin, `/admin/specialist-applications/${applicationId}/decision`, {status:'approved'})).ok()).toBeTruthy();
   const offer = await post(page, '/master/services', {
-   title:'Проверка аватарки специалиста', price:500, duration:60, mode:'Выезд', category_id:'plumbing'
+   title:'Проверка аватарки специалиста', price:500, duration:60, mode:'Выезд', category_id:'plumbing', contact_phone:'+78332250000'
   });
   expect(offer.status()).toBe(201);
   const {id: serviceId} = await offer.json();
@@ -85,11 +85,20 @@ test('specialist updates their public name and photo, and admin removes only the
   const avatar = page.locator('#avatar-file');
   await avatar.setInputFiles({name:'portrait.png', mimeType:'image/png', buffer:picture});
   await page.getByRole('button', {name:'Сохранить фото'}).click();
+  await expect(page.locator('#avatar-moderation')).toContainText('На проверке');
   const accountAvatar = page.locator('#account img');
+  await expect(accountAvatar).toHaveCount(0);
+  await admin.getByRole('button', {name:'Модерация фотографий'}).click();
+  const review = admin.locator('.photo-moderation-card').filter({hasText:'ФИО после обновления'});
+  await expect(review.locator('img')).toBeVisible();
+  await review.getByRole('button', {name:'Одобрить'}).click();
+  await expect(review).toContainText('Одобрено');
+  await page.reload();
+  await page.getByRole('button', {name:'Профиль', exact:true}).click();
   await expect(accountAvatar).toHaveAttribute('src', /^\/uploads\//);
   const photo = await accountAvatar.getAttribute('src');
   await expect(page.locator('#avatar-preview img')).toHaveAttribute('src', photo);
-  await avatar.setInputFiles({name:'broken.png', mimeType:'image/png', buffer:Buffer.from('bad image')});
+  await page.locator('#avatar-file').setInputFiles({name:'broken.png', mimeType:'image/png', buffer:Buffer.from('bad image')});
   await expect(page.locator('#avatar-form [role=alert]')).toContainText('Не удалось открыть изображение');
   await expect(page.getByRole('button', {name:'Сохранить фото'})).toBeDisabled();
   await expect(accountAvatar).toHaveAttribute('src', photo);

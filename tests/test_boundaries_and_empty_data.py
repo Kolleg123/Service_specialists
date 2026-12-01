@@ -26,6 +26,7 @@ def add_service(master, duration):
         'duration': duration,
         'mode': 'Онлайн',
         'category_id': 'plumbing',
+        'contact_phone': '+78332250000',
     })
     return response
 
@@ -57,6 +58,7 @@ def test_duration_outside_integer_bounds_is_rejected(schedule, duration):
         'duration': duration,
         'mode': 'Онлайн',
         'category_id': 'plumbing',
+        'contact_phone': '+78332250000',
     })
     assert response.status_code == 400
 
@@ -102,7 +104,7 @@ def test_corrupt_legacy_slot_does_not_crash_schedule_creation(schedule):
     service_id = master.get('/api/master').json['services'][0]['id']
     with sqlite3.connect(app.config['DATABASE']) as connection:
         connection.execute(
-            "UPDATE slots SET starts_at='broken-date' WHERE specialist_id=1 AND id=(SELECT MIN(id) FROM slots WHERE specialist_id=1)"
+            "UPDATE slots SET starts_at='broken-date' WHERE id=(SELECT MIN(s.id) FROM slots s JOIN services v ON v.id=s.service_id WHERE v.specialist_id=1)"
         )
     starts = (clock[0] + timedelta(days=40)).replace(hour=8)
     response = add_slot(master, service_id, starts.isoformat(timespec='minutes'))

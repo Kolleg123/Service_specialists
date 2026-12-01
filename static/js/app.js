@@ -402,7 +402,7 @@ const paymentLabels = {
 };
 
 function bookedVisitDetails(booking) {
-  const address = booking.address ? `<p><strong>${booking.mode === 'Выезд' ? 'Адрес выезда' : 'Адрес записи'}</strong> · ${esc(booking.address)}</p>` :
+  const address = booking.address ? `<p><strong>${booking.mode === 'Выезд' ? 'Адрес выезда' : 'Адрес записи'}</strong> · ${esc(booking.address)}${booking.address_source === 'manual' ? ' <small class="muted">(введён вручную)</small>' : ''}</p>` :
     booking.service_address ? `<p><strong>Адрес приёма</strong> · ${esc(booking.service_address)}</p>` : '';
   const phone = booking.contact_phone ? `<p><strong>Телефон специалиста</strong> · <a href="tel:${booking.contact_phone.replace(/[^+0-9]/g, '')}">${esc(booking.contact_phone)}</a></p>` : '';
   const instructions = booking.contact_instructions ? `<p class="visit-instructions"><strong>Инструкции</strong> · ${esc(booking.contact_instructions)}</p>` : '';
@@ -514,7 +514,7 @@ async function renderDashboard(background) {
  const sectionPath = {
   schedule:'/master', services:'/master', people:'/admin',
   'specialist-applications':'/admin/specialist-applications',
-  'service-applications':'/admin/service-applications?status=' + serviceApplicationFilter,
+  'service-applications':'/admin/service-applications?status=' + serviceApplicationFilter, 'photo-moderation':'/admin/photos',
   'professional-profile':'/master/profile', support:'/support', categories:'/admin/categories', audit:'/admin/audit', users:'/admin/users'
  }[tab];
  const [data, section] = await Promise.all([
@@ -576,7 +576,7 @@ async function renderDashboard(background) {
  const isClient=user.role==='client' || (hasSpecialistProfile && mode==='client');
  const isMaster=hasSpecialistProfile && !isClient;
  if (hasSpecialistProfile) dashboardMode=mode;
- const tabs=isClient?[['bookings','Мои записи'],['searches','История поиска'],['reviews','Мои отзывы']]:isMaster?[['bookings','Записи клиентов'],['schedule','Моё расписание'],['services','Мои услуги'],['professional-profile','Профиль специалиста']]:[['bookings','Все записи'],['moderation','Модерация отзывов'],['service-applications','Заявки на услуги'],['specialist-applications','Заявки специалистов'],['people','Специалисты и услуги']];
+ const tabs=isClient?[['bookings','Мои записи'],['searches','История поиска'],['reviews','Мои отзывы']]:isMaster?[['bookings','Записи клиентов'],['schedule','Моё расписание'],['services','Мои услуги'],['professional-profile','Профиль специалиста']]:[['bookings','Все записи'],['moderation','Модерация отзывов'],['photo-moderation','Модерация фотографий'],['service-applications','Заявки на услуги'],['specialist-applications','Заявки специалистов'],['people','Специалисты и услуги']];
  if (isAdmin) tabs.push(['support','Обращения'], ['categories','Категории услуг'], ['audit','Журнал действий'], ['users','Пользователи'], ['profile','Профиль']);
  else tabs.push(['support','Поддержка'], ['profile','Профиль']);
  const application=data.specialist_application;
@@ -726,6 +726,8 @@ async function renderDashboard(background) {
  }else if(dashboardTab==='specialist-applications'){
   const {applications}=section;
   renderSpecialistApplications(root, applications);
+ }else if(dashboardTab==='photo-moderation'){
+  renderPhotoModeration(root, section.photos);
  }else if(dashboardTab==='service-applications'){
   const {applications} = section;
   root.innerHTML = `<h2>Заявки на услуги</h2><label class="field">Статус заявки
@@ -938,7 +940,7 @@ $('#logout').onclick = () => {
 $('#account').onclick=()=>{if(state.user){location.hash='dashboard';dashboard().catch(e=>toast(e.message, 'error'));}else login();};
 async function route(){const id=++catalogRequest;try{if(location.hash==='#dashboard'){await dashboard();}else{clearTimeout(dashboardRefreshTimer);stopNotificationPolling();await refreshCatalog();if(id!==catalogRequest)return;catalog();scheduleDashboardRefresh();if(location.hash==='#how')$('#how-section').scrollIntoView({behavior:'smooth'});if(location.hash==='#catalog-section')$('#catalog-section').scrollIntoView();}$$('[data-nav]').forEach(a=>a.classList.toggle('active',a.getAttribute('href')===(location.hash||'#catalog')));}catch(e){$('#chat').before(chatLauncher);$('#app').innerHTML=`<div class="empty" role="alert"><h2>Не удалось загрузить страницу</h2><p>${esc(e.message)}</p><button id="retry-page" class="button">Повторить загрузку</button></div>`;$('#retry-page').onclick=route;}}
 window.addEventListener('hashchange',route);
-(async()=>{try{const s=await api('/session');state.user=s.user;state.csrf=s.csrf;state.demoMode=s.demo_mode;
+(async()=>{try{const s=await api('/session');state.user=s.user;state.csrf=s.csrf;state.demoMode=s.demo_mode;state.yandexMapsKey=s.yandex_maps_key;
  if (state.demoMode) $('#site-mode').textContent = 'Демонстрационный проект · 2026. Примеры специалистов и отзывов вымышлены. Фото: Unsplash и Barber demo.';
  if (new URLSearchParams(location.search).has('payment_return')) dashboardMode='client';
  updateAccount();if(location.pathname==='/reset-password'){resetPasswordPage();}await route();}catch(e){$('#app').innerHTML=`<div class="empty"><h2>Не удалось загрузить приложение</h2><p>${esc(e.message)}</p><button class="button" onclick="location.reload()">Повторить</button></div>`;}})();

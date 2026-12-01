@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 from flask import Flask, jsonify, request, session, send_from_directory
 from werkzeug.security import generate_password_hash, check_password_hash
 from backend.bookings.payments import Payments
+from backend.bookings.travel_address import AddressError, TravelAddresses
 from backend.bookings.schedule import save_schedule, schedule_for
 from backend.bookings.service import BookingError, available_slots, create_booking
 from backend.bookings.lifecycle import (CUSTOMER_ROLES, booking_interval, booking_policy, cancellation_reason,
@@ -29,7 +30,7 @@ from backend.notifications_delivery import deliver_pending
 from backend.bookings.reminders import schedule_reminders
 from backend.backup import backup_database, restore_database, check_database
 from backend.auth.profile import (AVATAR_NAME, IMAGE_TYPES, ProfileError, account, remove_unused_avatars,
-                                  retire_account, retire_specialist, set_avatar, update_details, validate_avatar)
+                                  photo_submission, retire_account, retire_specialist, set_avatar, update_details, validate_avatar)
 from backend.database.category_management import admin_directory, remove_category, save_category
 from backend.database.service_categories import active_category_id, category_groups
 from backend.support import STATUSES, create_support, support_items, update_support
@@ -56,6 +57,8 @@ def create_app(test_config=None):
                       APP_BASE_URL=os.environ.get('APP_BASE_URL', 'http://127.0.0.1:5000'),
                       PASSWORD_RESET_TTL_MINUTES=30, PASSWORD_RESET_LIMIT=30, PASSWORD_RESET_WINDOW_MINUTES=60,
                       PASSWORD_RESET_IP_LIMIT=30, PASSWORD_RESET_GLOBAL_LIMIT=150)
+    app.config.update(YANDEX_MAPS_JS_KEY=os.environ.get('YANDEX_MAPS_JS_KEY', '').strip(),
+                      YANDEX_GEOCODER_KEY=os.environ.get('YANDEX_GEOCODER_KEY', '').strip())
     Payments.configure(app)
     configure(app, test_config)
     demo_mode = app.config['DEMO_MODE']
@@ -78,6 +81,7 @@ def create_app(test_config=None):
         return type(value) is int and 1 <= value < 2**63
 
     payments = Payments(app, db, now)
+    travel_addresses = TravelAddresses(app)
     delivery = RecoveryDelivery(app, db)
     register_admin_command(app, db)
 
@@ -170,6 +174,7 @@ def create_app(test_config=None):
     def request_too_large(_):
         return fail('Размер запроса не должен превышать 1 МБ', 413)
 
+    @app.errorhandler(AddressError)
     @app.errorhandler(IdempotencyError)
     @app.errorhandler(ModerationError)
     @app.errorhandler(ProfileError)
@@ -181,14 +186,22 @@ def create_app(test_config=None):
     def index():
         return send_from_directory(app.static_folder, 'index.html')
 
+    def user_payload(connection, user):
+        fields = ('id', 'name', 'username', 'email', 'role', 'specialist_id', 'avatar')
+        profile = {field: user[field] for field in fields}
+        if user['role'] == 'master':
+            photo = photo_submission(connection, user['specialist_id'])
+            profile['photo_submission'] = dict(photo) if photo else None
+        return profile
+
     @app.get('/api/session')
     def current():
         session.setdefault('csrf', secrets.token_hex(24))
         with db() as c:
             user = session_user(c)
-        fields = ('id', 'name', 'username', 'email', 'role', 'specialist_id', 'avatar')
-        response = jsonify(user={field: user[field] for field in fields} if user else None,
-                           csrf=session['csrf'], demo_mode=demo_mode)
+            profile = user_payload(c, user) if user else None
+        response = jsonify(user=profile,
+                           csrf=session['csrf'], demo_mode=demo_mode, yandex_maps_key=travel_addresses.map_key)
         response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -359,7 +372,7 @@ def create_app(test_config=None):
     @auth(*CUSTOMER_ROLES)
     def update_avatar(user):
         image = request.files.get('avatar')
-        extension = validate_avatar(image)
+        extension, encoded = validate_avatar(image)
         filename = f"user-{user['id']}-{secrets.token_hex(12)}{extension}"
         path = uploads / filename
         uploads.mkdir(parents=True, exist_ok=True)
@@ -367,9 +380,13 @@ def create_app(test_config=None):
         try:
             with path.open('xb') as target:
                 created = True
-                image.save(target)
+                target.write(encoded)
             with db() as c:
-                previous = set_avatar(c, user['id'], f'/uploads/{filename}')
+                c.execute('BEGIN IMMEDIATE')
+                owner = session_user(c)
+                if not owner or owner['role'] not in CUSTOMER_ROLES:
+                    raise ProfileError('Недостаточно прав', 403)
+                previous = set_avatar(c, owner, f'/uploads/{filename}', now())
         except Exception:
             if created:
                 path.unlink(missing_ok=True)
@@ -377,19 +394,83 @@ def create_app(test_config=None):
         cleanup_avatars(previous)
         return current()
 
+    @app.delete('/api/profile/avatar')
+    @auth(*CUSTOMER_ROLES)
+    def delete_avatar(user):
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            owner = session_user(c)
+            if not owner or owner['role'] not in CUSTOMER_ROLES:
+                return fail('Недостаточно прав', 403)
+            previous = set_avatar(c, owner, None, now())
+        cleanup_avatars(previous)
+        return current()
+
     @app.get('/uploads/<name>')
     def uploaded_file(name):
-        if not AVATAR_NAME.fullmatch(name):
+        if not AVATAR_NAME.fullmatch(name) or (uploads / name).is_symlink():
             return fail('Файл не найден', 404)
         with db() as c:
             url = f'/uploads/{name}'
-            if not c.execute('SELECT 1 FROM users WHERE avatar=? UNION ALL SELECT 1 FROM specialists WHERE photo=?',
-                             (url, url)).fetchone():
-                return fail('Файл не найден', 404)
+            public = c.execute('SELECT 1 FROM users WHERE avatar=? UNION ALL SELECT 1 FROM specialists WHERE photo=?',
+                               (url, url)).fetchone()
+            if not public:
+                viewer = session_user(c)
+                submission = c.execute('SELECT user_id FROM specialist_photos WHERE url=?', (url,)).fetchone()
+                if not submission or not viewer or not (viewer['role'] == 'admin' or
+                        viewer['role'] == 'master' and viewer['id'] == submission['user_id']):
+                    return fail('Файл не найден', 404)
         response = send_from_directory(uploads, name, mimetype=IMAGE_TYPES[Path(name).suffix][1])
         response.headers['X-Content-Type-Options'] = 'nosniff'
-        response.headers['Cache-Control'] = 'no-cache'
+        response.headers['Cache-Control'] = 'no-cache' if public else 'private, no-store'
         return response
+
+    @app.get('/api/admin/photos')
+    @auth('admin')
+    def admin_photos(user):
+        with db() as c:
+            rows = c.execute('''SELECT f.id,f.url,f.status,f.reason,f.created_at,p.name specialist
+                FROM specialist_photos f JOIN specialists p ON p.id=f.specialist_id
+                ORDER BY (f.status='pending') DESC,f.id DESC''').fetchall()
+        response = jsonify(photos=[dict(row) for row in rows])
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.post('/api/admin/photos/<int:ident>/decision')
+    @auth('admin')
+    def review_photo(user, ident):
+        data = request.get_json()
+        status = data.get('status')
+        reason = data.get('reason', '')
+        if status not in ('approved', 'rejected'):
+            return fail('Выберите решение по фотографии')
+        if status == 'rejected' and (not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500):
+            return fail('Укажите причину отклонения (до 500 символов)')
+        reason = reason.strip() if status == 'rejected' else None
+        previous = ()
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            admin = session_user(c)
+            if not admin or admin['role'] != 'admin':
+                return fail('Недостаточно прав', 403)
+            photo = c.execute('''SELECT f.*,p.photo previous_photo,u.avatar FROM specialist_photos f
+                JOIN specialists p ON p.id=f.specialist_id JOIN users u ON u.id=f.user_id
+                WHERE f.id=? AND p.deleted=0 AND u.role='master' AND u.specialist_id=p.id''', (ident,)).fetchone()
+            if not photo or photo['status'] != 'pending':
+                return fail('Заявка на фото изменилась. Обновите список.', 409)
+            if status == 'approved':
+                c.execute('UPDATE specialists SET photo=? WHERE id=?', (photo['url'], photo['specialist_id']))
+                c.execute('UPDATE users SET avatar=? WHERE id=?', (photo['url'], photo['user_id']))
+                previous = (photo['previous_photo'], photo['avatar'])
+            c.execute('UPDATE specialist_photos SET status=?,reason=? WHERE id=?', (status, reason, ident))
+            message = 'Фотография опубликована.' if status == 'approved' else 'Фотография отклонена. Причина: ' + reason
+            c.execute('INSERT INTO notifications(user_id,event,message,created_at) VALUES(?,?,?,?)',
+                      (photo['user_id'], 'admin_message', json.dumps({'subject': 'Модерация фотографии', 'body': message},
+                                                                   ensure_ascii=False), now().isoformat(timespec='seconds')))
+            audit(c, user['id'], 'photo_' + status, 'specialist', photo['specialist_id'],
+                  {'status': 'pending'}, {'status': status}, reason)
+        cleanup_avatars(previous)
+        return jsonify(ok=True)
 
     @app.delete('/api/account')
     @auth(*CUSTOMER_ROLES)
@@ -410,11 +491,11 @@ def create_app(test_config=None):
             if c.execute("SELECT 1 FROM users WHERE specialist_id=? AND role='master'", (ident,)).fetchone():
                 return fail('У профиля есть аккаунт. Снимите права в разделе «Пользователи» с указанием причины', 409)
             before = c.execute('SELECT id,name,active,deleted FROM specialists WHERE id=?', (ident,)).fetchone()
-            photo = retire_specialist(c, ident)
+            photos = retire_specialist(c, ident)
             after = c.execute('SELECT id,name,active,deleted FROM specialists WHERE id=?', (ident,)).fetchone()
             audit(c, user['id'], 'specialist_deleted', 'specialist', ident,
                   dict(before) if before else None, dict(after) if after else None, None)
-        cleanup_avatars((photo,))
+        cleanup_avatars(photos)
         return jsonify(ok=True)
 
     @app.get('/api/catalog')
@@ -493,6 +574,12 @@ def create_app(test_config=None):
             return fail(str(error), error.status)
         return jsonify(slots=rows)
 
+    @app.post('/api/booking-address')
+    def booking_address():
+        response = jsonify(travel_addresses.lookup(request.get_json(), request.remote_addr or ''))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
     @app.post('/api/bookings')
     @auth(*CUSTOMER_ROLES)
     def book(user):
@@ -506,7 +593,7 @@ def create_app(test_config=None):
                 op = operation(c, user, 'booking')
                 result = op.previous()
                 if result is None:
-                    ident = create_booking(c, user['id'], data, now)
+                    ident = create_booking(c, user['id'], data, now, travel_addresses.validate)
                     result = op.save({'id': ident})
         except BookingError as error:
             return fail(str(error), error.status)
@@ -576,8 +663,8 @@ def create_app(test_config=None):
         elif notice['booking_id'] is not None:
             row = c.execute("""SELECT b.id,b.user_id,b.status,b.cancel_reason,s.starts_at,s.booking_mode,
                 v.title,p.name specialist FROM bookings b JOIN slots s ON s.id=b.slot_id
-                JOIN services v ON v.id=s.service_id JOIN specialists p ON p.id=s.specialist_id
-                WHERE b.id=? AND (b.user_id=? OR s.specialist_id=?)""",
+                JOIN services v ON v.id=s.service_id JOIN specialists p ON p.id=v.specialist_id
+                WHERE b.id=? AND (b.user_id=? OR v.specialist_id=?)""",
                             (notice['booking_id'], user['id'],
                              user['specialist_id'] if user['role'] == 'master' else None)).fetchone()
             if row:
@@ -659,7 +746,7 @@ def create_app(test_config=None):
         if client_view:
             where, params = 'b.user_id=?', (user['id'],)
         elif role == 'master':
-            where, params = 's.specialist_id=?', (user['specialist_id'],)
+            where, params = 'v.specialist_id=?', (user['specialist_id'],)
         elif role == 'admin':
             where, params = '1=1', ()
         else:
@@ -668,12 +755,12 @@ def create_app(test_config=None):
             payments.due(where, params, limit=1)
         with db() as c:
             application = latest_application(c, user['id']) if client_view else None
-            bookings = c.execute(f'''SELECT b.*,s.starts_at,s.ends_at slot_ends_at,s.booking_mode,s.specialist_id,s.capacity,v.title service,v.mode,
+            bookings = c.execute(f'''SELECT b.*,s.starts_at,s.ends_at slot_ends_at,s.booking_mode,v.specialist_id,s.capacity,v.title service,v.mode,
                 pay.status payment_status,pay.refund_status,pay.shop_id payment_shop,pay.created_at payment_created,
                 pay.refund_started_at refund_started,pay.refund_id provider_refund_id,
                 CASE WHEN s.ends_at IS NOT NULL AND s.booking_mode!='day' THEN ROUND((julianday(s.ends_at)-julianday(s.starts_at))*1440) ELSE v.duration END duration,p.name specialist,p.photo,u.name client
                 FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
-                JOIN specialists p ON p.id=s.specialist_id JOIN users u ON u.id=b.user_id
+                JOIN specialists p ON p.id=v.specialist_id JOIN users u ON u.id=b.user_id
                 LEFT JOIN booking_payments pay ON pay.rowid=(
                     SELECT rowid FROM booking_payments WHERE booking_id=b.id ORDER BY rowid DESC LIMIT 1)
                 WHERE {where} ORDER BY datetime(b.created_at) DESC,b.id DESC''', params).fetchall()
@@ -687,9 +774,11 @@ def create_app(test_config=None):
                     'support': c.execute("SELECT count(*) FROM support_requests WHERE status='pending'").fetchone()[0],
                     'service-applications': c.execute("""SELECT count(*) FROM services
                         WHERE deleted=0 AND COALESCE(draft_status,moderation_status)='pending'""").fetchone()[0],
+                    'photo-moderation': c.execute("SELECT count(*) FROM specialist_photos WHERE status='pending'").fetchone()[0],
                     'specialist-applications': c.execute("""SELECT count(*) FROM specialist_applications
                         WHERE status='pending'""").fetchone()[0],
                 }
+            profile = user_payload(c, user)
         current_time = now()
         reviewed_ids = {r['booking_id'] for r in reviews}
         rows = []
@@ -701,6 +790,7 @@ def create_app(test_config=None):
             details = row.pop('service_details')
             if role == 'admin':
                 row.pop('address')
+                row.pop('address_source')
                 row.pop('note')
             elif details is not None:
                 row.update(json.loads(details))
@@ -709,7 +799,7 @@ def create_app(test_config=None):
             rows.append(row)
         return jsonify(bookings=rows, pending=pending, searches=[dict(r) for r in searches], reviews=[dict(r) for r in reviews],
                        specialist_application=application, specialist_categories=profile_groups,
-                       user={key: user[key] for key in ('id', 'name', 'username', 'email', 'role', 'specialist_id', 'avatar')},
+                       user=profile,
                        server_now=current_time.isoformat(timespec='seconds'))
 
     def apply_booking_transition(user, ident, action):
@@ -774,7 +864,7 @@ def create_app(test_config=None):
             c.execute('BEGIN IMMEDIATE')
             if not account(c, user['id']):
                 return fail('Войдите в личный кабинет', 401)
-            b = c.execute('SELECT b.*,s.specialist_id,s.starts_at,s.ends_at slot_ends_at,v.duration FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id WHERE b.id=? AND b.user_id=? AND b.status="completed"', (d.get('booking_id'), user['id'])).fetchone()
+            b = c.execute('SELECT b.*,v.specialist_id,s.starts_at,s.ends_at slot_ends_at,v.duration FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id WHERE b.id=? AND b.user_id=? AND b.status="completed"', (d.get('booking_id'), user['id'])).fetchone()
             if not b:
                 return fail('Отзыв доступен после завершённой встречи', 403)
             if now() < booking_interval(b)[1]:
@@ -835,8 +925,8 @@ def create_app(test_config=None):
                 WHERE s.service_id=v.id AND b.status='confirmed' AND s.starts_at>?) upcoming_count
                 FROM services v WHERE v.specialist_id=? AND v.deleted=0''',
                                  (now().isoformat(timespec='minutes'), user['specialist_id'])).fetchall()
-            slots = c.execute('''SELECT s.*,v.title service,COALESCE((SELECT SUM(quantity) FROM bookings WHERE slot_id=s.id AND status='confirmed'),0) booked
-                FROM slots s JOIN services v ON v.id=s.service_id WHERE s.specialist_id=? AND v.deleted=0 AND s.booking_mode='manual' AND s.starts_at>? ORDER BY s.starts_at''', (user['specialist_id'], now().isoformat(timespec='minutes'))).fetchall()
+            slots = c.execute('''SELECT s.*,v.specialist_id,v.title service,COALESCE((SELECT SUM(quantity) FROM bookings WHERE slot_id=s.id AND status='confirmed'),0) booked
+                FROM slots s JOIN services v ON v.id=s.service_id WHERE v.specialist_id=? AND v.deleted=0 AND s.booking_mode='manual' AND s.starts_at>? ORDER BY s.starts_at''', (user['specialist_id'], now().isoformat(timespec='minutes'))).fetchall()
             schedule = schedule_for(c, user['specialist_id'])
             categories = category_groups(c)
         result = dict(services=[service_details(r) for r in services], slots=[dict(r) for r in slots],
@@ -921,7 +1011,7 @@ def create_app(test_config=None):
             if service['mode'] != 'Группа' and cap != 1:
                 return fail('Несколько мест доступны только для групповой услуги')
             end = starts + timedelta(minutes=service['duration'])
-            existing = c.execute('SELECT s.starts_at,v.duration FROM slots s JOIN services v ON v.id=s.service_id WHERE s.specialist_id=? AND s.active=1 AND s.booking_mode="manual"', (user['specialist_id'],)).fetchall()
+            existing = c.execute('SELECT s.starts_at,v.duration FROM slots s JOIN services v ON v.id=s.service_id WHERE v.specialist_id=? AND s.active=1 AND s.booking_mode="manual"', (user['specialist_id'],)).fetchall()
             try:
                 occupied = [(datetime.fromisoformat(r['starts_at']), r['duration']) for r in existing]
                 if any(start.tzinfo is not None for start, _ in occupied):
@@ -930,8 +1020,8 @@ def create_app(test_config=None):
                 return fail('В расписании специалиста обнаружена некорректная дата', 409)
             if any(starts < start + timedelta(minutes=duration) and end > start for start, duration in occupied):
                 return fail('Этот интервал пересекается с другим слотом', 409)
-            ident = c.execute('INSERT INTO slots(specialist_id,service_id,starts_at,capacity) VALUES(?,?,?,?)',
-                              (user['specialist_id'], service['id'], starts.isoformat(timespec='minutes'), cap)).lastrowid
+            ident = c.execute('INSERT INTO slots(service_id,starts_at,capacity) VALUES(?,?,?)',
+                              (service['id'], starts.isoformat(timespec='minutes'), cap)).lastrowid
             result = op.save(dict(ok=True, id=ident))
         return jsonify(result), 201
 
@@ -940,7 +1030,7 @@ def create_app(test_config=None):
     def close_slot(user, ident):
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
-            slot = c.execute('SELECT * FROM slots WHERE id=? AND specialist_id=? AND booking_mode="manual"', (ident, user['specialist_id'])).fetchone()
+            slot = c.execute('SELECT s.id FROM slots s JOIN services v ON v.id=s.service_id WHERE s.id=? AND v.specialist_id=? AND s.booking_mode="manual"', (ident, user['specialist_id'])).fetchone()
             if not slot:
                 return fail('Слот не найден', 404)
             if c.execute('SELECT id FROM bookings WHERE slot_id=? AND status="confirmed"', (ident,)).fetchone():
@@ -1103,7 +1193,7 @@ def create_app(test_config=None):
                         reason = data.get('reason')
                         if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
                             return fail('Укажите причину снятия прав (до 500 символов)')
-                        previous_photos = (retire_specialist(c, target['specialist_id']),)
+                        previous_photos = retire_specialist(c, target['specialist_id'])
                         c.execute('INSERT INTO notifications(user_id,event,message,created_at) VALUES(?,?,?,?)',
                                   (ident, 'specialist_revoked', 'Причина: ' + reason.strip(), now().isoformat(timespec='seconds')))
                     c.execute('UPDATE users SET role=? WHERE id=?', (role, ident))

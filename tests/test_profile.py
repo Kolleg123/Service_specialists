@@ -57,42 +57,81 @@ def test_details_and_password_are_shared_across_modes(app):
         assert stored != details['new_password'] and check_password_hash(stored, details['new_password'])
 
 
+def approve_photo(app, upload_response):
+    candidate = upload_response.json['user']['photo_submission']
+    admin = client(app, 'admin')
+    assert post(admin, f"/admin/photos/{candidate['id']}/decision", {'status': 'approved'}).status_code == 200
+    return candidate['url']
+
+
 @pytest.mark.parametrize(('file_name', 'format_name'), [('avatar.jpg', 'JPEG'), ('avatar.jpeg', 'JPEG'),
                                                         ('avatar.png', 'PNG'), ('avatar.webp', 'WEBP')])
 def test_avatar_validation_replacement_and_persistence(app, tmp_path, file_name, format_name):
     master = client(app, 'master')
+    visitor = app.test_client()
     first = upload(master, image_file('PNG'), 'first.png')
     assert first.status_code == 200
-    first_url = first.json['user']['avatar']
-    assert catalog_profile(master)['photo'] == first_url
-    assert master.get(first_url).mimetype == 'image/png'
+    candidate = first.json['user']['photo_submission']
+    assert candidate['status'] == 'pending'
+    assert first.json['user']['avatar'] is None
+    assert catalog_profile(visitor)['photo'] == '/static/photos/1.jpg'
+    assert visitor.get(candidate['url']).status_code == 404
+    assert master.get(candidate['url']).headers['Cache-Control'] == 'private, no-store'
+    first_url = approve_photo(app, first)
+    assert catalog_profile(visitor)['photo'] == first_url
+    assert visitor.get(first_url).mimetype == 'image/png'
 
     damaged = BytesIO(image_file('PNG').getvalue()[:-15])
     assert upload(master, damaged, 'damaged.png').status_code == 415
     assert upload(master, image_file('PNG'), 'renamed.jpg').status_code == 415
     assert upload(master, BytesIO(b'x' * (1024 * 1024)), 'large.jpg').status_code == 413
     assert master.get('/api/session').json['user']['avatar'] == first_url
-    assert catalog_profile(master)['photo'] == first_url
+    assert catalog_profile(visitor)['photo'] == first_url
 
     replacement = upload(master, image_file(format_name), file_name)
     assert replacement.status_code == 200
-    second_url = replacement.json['user']['avatar']
+    assert replacement.json['user']['avatar'] == first_url
+    assert visitor.get(replacement.json['user']['photo_submission']['url']).status_code == 404
+    second_url = approve_photo(app, replacement)
     assert second_url != first_url
     assert master.get(first_url).status_code == 404
     assert not (tmp_path / 'avatars' / Path(first_url).name).exists()
-    assert master.get(second_url).status_code == 200
-    assert master.get('/static/photos/1.jpg').status_code == 200
+    assert visitor.get(second_url).status_code == 200
+    assert visitor.get('/static/photos/1.jpg').status_code == 200
     assert client(app, 'master').get('/api/session').json['user']['avatar'] == second_url
-    assert catalog_profile(master)['photo'] == second_url
+    assert catalog_profile(visitor)['photo'] == second_url
 
 
 def test_replacement_retains_avatar_referenced_elsewhere(app):
     master = client(app, 'master')
-    old = upload(master, image_file('PNG'), 'first.png').json['user']['avatar']
+    old = approve_photo(app, upload(master, image_file('PNG'), 'first.png'))
     with sqlite3.connect(app.config['DATABASE']) as connection:
         connection.execute('UPDATE specialists SET photo=? WHERE id=2', (old,))
-    assert upload(master, image_file('PNG'), 'next.png').status_code == 200
+    approve_photo(app, upload(master, image_file('PNG'), 'next.png'))
     assert master.get(old).status_code == 200
+
+
+def test_photo_rejection_and_deletion_are_private(app, tmp_path):
+    master, admin, stranger = (client(app, role) for role in ('master', 'admin', 'teacher'))
+    payload = image_file('PNG').getvalue() + b'<script>extra content</script>'
+    upload_response = upload(master, BytesIO(payload), '../../portrait.png')
+    candidate = upload_response.json['user']['photo_submission']
+    url = candidate['url']
+    assert b'extra content' not in master.get(url).data
+    assert stranger.get(url).status_code == 404
+    assert admin.get(url).status_code == 200
+    assert stranger.get('/api/admin/photos').status_code == 403
+    path = f"/admin/photos/{candidate['id']}/decision"
+    assert post(stranger, path, {'status': 'approved'}).status_code == 403
+    assert post(admin, path, {'status': 'rejected', 'reason': 'Нужен портрет'}).status_code == 200
+    assert master.get('/api/session').json['user']['photo_submission']['reason'] == 'Нужен портрет'
+    assert master.get('/api/notifications').json['notifications'][0]['event'] == 'admin_message'
+    assert catalog_profile(stranger)['photo'] == '/static/photos/1.jpg'
+    assert stranger.get(url).status_code == 404
+    assert mutate(master, 'DELETE', '/profile/avatar').status_code == 200
+    assert master.get(url).status_code == 404
+    assert not (tmp_path / 'avatars' / Path(url).name).exists()
+    assert post(admin, path, {'status': 'approved'}).status_code == 409
 
 
 def make_booking(browser, specialist_id, index=0):
@@ -111,7 +150,7 @@ def test_delete_dual_role_account_preserves_shared_history_after_restart(app, tm
     incoming = make_booking(customer, 1)
     support = post(master, '/support', {'title': 'Личный вопрос', 'description': 'Описание обращения'})
     assert support.status_code == 201
-    avatar = upload(master, image_file('PNG'), 'photo.png').json['user']['avatar']
+    avatar = approve_photo(app, upload(master, image_file('PNG'), 'photo.png'))
 
     assert mutate(master, 'DELETE', '/account').status_code == 409
     assert mutate(admin, 'DELETE', '/admin/specialists/1').status_code == 409
@@ -165,7 +204,7 @@ def test_admin_retires_professional_profile_and_preserves_client_account(app):
     master = client(app, 'master')
     admin = client(app, 'admin')
     own = make_booking(master, 2)
-    avatar = upload(master, image_file('PNG'), 'photo.png').json['user']['avatar']
+    avatar = approve_photo(app, upload(master, image_file('PNG'), 'photo.png'))
     assert mutate(master, 'DELETE', '/admin/specialists/1').status_code == 403
     assert mutate(admin, 'DELETE', '/admin/specialists/1').status_code == 409
     user_id = master.get('/api/session').json['user']['id']
@@ -231,8 +270,8 @@ def test_admin_revokes_specialist_with_reason_and_retains_history(app):
     admin_id = admin.get('/api/session').json['user']['id']
     assert mutate(admin, 'POST', f'/admin/users/{admin_id}/revoke-specialist', json=reason).status_code == 403
     with sqlite3.connect(app.config['DATABASE']) as connection:
-        booking_id = connection.execute('''SELECT b.id FROM bookings b JOIN slots s ON s.id=b.slot_id
-            WHERE s.specialist_id=? LIMIT 1''', (user['specialist_id'],)).fetchone()[0]
+        booking_id = connection.execute('''SELECT b.id FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
+            WHERE v.specialist_id=? LIMIT 1''', (user['specialist_id'],)).fetchone()[0]
         connection.execute("UPDATE bookings SET status='confirmed' WHERE id=?", (booking_id,))
     assert mutate(admin, 'POST', path, json=reason).status_code == 409
     with sqlite3.connect(app.config['DATABASE']) as connection:

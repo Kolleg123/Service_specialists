@@ -1,7 +1,9 @@
 """Database migrations and resumable demo data initialization."""
+import json
 from datetime import datetime, timedelta
 from werkzeug.security import generate_password_hash
 
+from backend.auth.phone import normalize_phone
 from backend.auth.identity import available_username
 from backend.support import initialize_support
 from backend.bookings.payments import PAYMENT_SCHEMA
@@ -13,7 +15,16 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS specialists(id INTEGER PRIMARY KEY,name TEXT,profession TEXT,category TEXT,experience INTEGER,education TEXT,skills TEXT,bio TEXT,photo TEXT,location TEXT,active INTEGER DEFAULT 1,deleted INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,name TEXT,username TEXT,email TEXT UNIQUE,password TEXT,role TEXT,specialist_id INTEGER REFERENCES specialists(id),avatar TEXT);
 CREATE TABLE IF NOT EXISTS services(id INTEGER PRIMARY KEY,specialist_id INTEGER REFERENCES specialists(id),title TEXT,price INTEGER,duration INTEGER,mode TEXT,active INTEGER DEFAULT 1);
-CREATE TABLE IF NOT EXISTS slots(id INTEGER PRIMARY KEY,specialist_id INTEGER REFERENCES specialists(id),service_id INTEGER REFERENCES services(id),starts_at TEXT,capacity INTEGER CHECK(capacity>0),active INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS slots(id INTEGER PRIMARY KEY,service_id INTEGER REFERENCES services(id),starts_at TEXT,capacity INTEGER CHECK(capacity>0),active INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS specialist_photos(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    specialist_id INTEGER NOT NULL UNIQUE REFERENCES specialists(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    url TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+    reason TEXT,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS specialist_schedules(
     specialist_id INTEGER PRIMARY KEY REFERENCES specialists(id) ON DELETE CASCADE,
     mode TEXT NOT NULL CHECK(mode IN ('time','day')),
@@ -33,7 +44,8 @@ CREATE TABLE IF NOT EXISTS password_reset_requests(id INTEGER PRIMARY KEY,ip_add
 CREATE INDEX IF NOT EXISTS password_reset_rate_ip ON password_reset_requests(ip_address,created_at);
 CREATE INDEX IF NOT EXISTS password_reset_rate_email ON password_reset_requests(email_hash,created_at);
 CREATE INDEX IF NOT EXISTS booking_slot ON bookings(slot_id,status);
-CREATE INDEX IF NOT EXISTS slot_specialist ON slots(specialist_id,starts_at);
+CREATE INDEX IF NOT EXISTS slot_service_start ON slots(service_id,starts_at);
+CREATE INDEX IF NOT EXISTS service_specialist ON services(specialist_id);
 CREATE TABLE IF NOT EXISTS outgoing_notifications(
     id INTEGER PRIMARY KEY,
     event_key TEXT NOT NULL UNIQUE,
@@ -169,13 +181,31 @@ def migrate_service_moderation(connection):
         connection.execute('ALTER TABLE bookings ADD COLUMN cancel_reason TEXT')
 
 
+def migrate_service_phones(connection):
+    if not connection.execute("INSERT OR IGNORE INTO seed_meta(name,value) VALUES('russian_service_phones','1')").rowcount:
+        return
+    for row in connection.execute('SELECT id,contact_phone,draft FROM services'):
+        phone = row['contact_phone']
+        if phone and (normalized := normalize_phone(phone)) and normalized != phone:
+            connection.execute('UPDATE services SET contact_phone=? WHERE id=?', (normalized, row['id']))
+        draft = json.loads(row['draft']) if row['draft'] else {}
+        phone = draft.get('contact_phone')
+        if phone and (normalized := normalize_phone(phone)) and normalized != phone:
+            draft['contact_phone'] = normalized
+            connection.execute('UPDATE services SET draft=? WHERE id=?', (json.dumps(draft, ensure_ascii=False), row['id']))
+
+
 def migrate_booking_details(connection):
     columns = {row['name'] for row in connection.execute('PRAGMA table_info(services)')}
     for name in ('service_address', 'contact_phone', 'contact_instructions'):
         if name not in columns:
             connection.execute(f'ALTER TABLE services ADD COLUMN {name} TEXT')
-    if 'service_details' not in {row['name'] for row in connection.execute('PRAGMA table_info(bookings)')}:
+    booking_columns = {row['name'] for row in connection.execute('PRAGMA table_info(bookings)')}
+    if 'service_details' not in booking_columns:
         connection.execute('ALTER TABLE bookings ADD COLUMN service_details TEXT')
+    if 'address_source' not in booking_columns:
+        connection.execute("""ALTER TABLE bookings ADD COLUMN address_source TEXT
+            CHECK(address_source IN ('manual','geocoded'))""")
 
 
 def migrate_notifications(connection):
@@ -330,6 +360,17 @@ def initialize_database(connection, current_time, demo_mode):
     connection.execute('CREATE UNIQUE INDEX IF NOT EXISTS users_username_nocase ON users(username COLLATE NOCASE)')
     connection.execute('CREATE INDEX IF NOT EXISTS users_email_nocase ON users(email COLLATE NOCASE)')
     slot_columns = {row['name'] for row in connection.execute('PRAGMA table_info(slots)')}
+    if 'specialist_id' in slot_columns:
+        conflicts = connection.execute('''SELECT s.id FROM slots s LEFT JOIN services v ON v.id=s.service_id
+            LEFT JOIN specialists p ON p.id=v.specialist_id
+            WHERE p.id IS NULL OR s.specialist_id IS NOT v.specialist_id ORDER BY s.id LIMIT 10''').fetchall()
+        if conflicts:
+            ids = ', '.join(str(row['id']) for row in conflicts)
+            raise ValueError(f'В слотах расходятся данные о специалисте или отсутствует услуга. Проверьте слоты: {ids}')
+        connection.execute('DROP INDEX IF EXISTS slot_specialist')
+        connection.execute('ALTER TABLE slots DROP COLUMN specialist_id')
+        if connection.execute('PRAGMA foreign_key_check').fetchone():
+            raise ValueError('Нарушена ссылочная целостность SQLite. Проверьте базу перед обновлением.')
     if 'booking_mode' not in slot_columns:
         connection.execute("ALTER TABLE slots ADD COLUMN booking_mode TEXT NOT NULL DEFAULT 'manual'")
     if 'ends_at' not in slot_columns:
@@ -343,6 +384,7 @@ def initialize_database(connection, current_time, demo_mode):
     connection.execute('''CREATE UNIQUE INDEX IF NOT EXISTS booking_active_user_slot
         ON bookings(user_id,slot_id) WHERE status='confirmed' ''')
     migrate_booking_details(connection)
+    migrate_service_phones(connection)
     initialize_support(connection)
     connection.execute(PAYMENT_SCHEMA)
     connection.execute('CREATE INDEX IF NOT EXISTS payment_by_booking ON booking_payments(booking_id)')
@@ -435,14 +477,14 @@ def seed_demo(connection, current_time):
         connection.execute("INSERT INTO seed_meta(name,value) VALUES('anchor_date',?)", (anchor.isoformat(),))
 
     for index, definition in enumerate(SERVICES, 1):
-        specialist, _, _, _, mode = definition
+        _, _, _, _, mode = definition
         if index not in service_ids:
             continue
         service_id = service_ids[index]
         hour = 10 if index in [1, 3, 5, 7, 9, 10] else 14
         for day in range(1, 15):
             start = (anchor + timedelta(days=day)).replace(hour=hour).isoformat(timespec='minutes')
-            values = dict(specialist_id=specialist_ids[specialist], service_id=service_id,
+            values = dict(service_id=service_id,
                           starts_at=start, capacity=6 if mode == 'Группа' else 1)
             ensure(connection, f'slot:{index}:{day}', 'slots', {'service_id': service_id, 'starts_at': start, 'booking_mode': 'manual'}, values)
 
@@ -453,7 +495,7 @@ def seed_demo(connection, current_time):
         start = (anchor - timedelta(days=7)).replace(hour=10).isoformat(timespec='minutes')
         slot_id = ensure(connection, f'history-slot:{index}', 'slots',
                          {'service_id': service_ids[index], 'starts_at': start, 'booking_mode': 'manual'},
-                         dict(specialist_id=specialist_ids[specialist], service_id=service_ids[index], starts_at=start, capacity=1))
+                         dict(service_id=service_ids[index], starts_at=start, capacity=1))
         booking_id = ensure(connection, f'history-booking:{index}', 'bookings', {'slot_id': slot_id, 'user_id': user_id},
             dict(user_id=user_id, slot_id=slot_id, quantity=1, address='Киров, ул. Московская, 10',
                  note='Демонстрационная завершённая запись', status='completed', created_at=start, total=SERVICES[index-1][2]))
