@@ -1,6 +1,6 @@
 """Public visibility and moderation of new services and edits."""
 import json
-import re
+from backend.auth.phone import normalize_phone
 
 
 PUBLIC_SERVICE = "p.active=1 AND v.active=1 AND v.deleted=0 AND v.moderation_status='approved'"
@@ -47,9 +47,12 @@ def service_fields(connection, data, existing=None):
               'service_address' in data or previous.get('mode') != mode)):
         raise ModerationError('Укажите адрес оказания услуги (от 5 до 250 символов)')
     phone = fields['contact_phone']
-    if phone and (not re.fullmatch(r'\+?[0-9][0-9 ().-]*', phone)
-                  or not 7 <= sum(char.isdigit() for char in phone) <= 15):
-        raise ModerationError('Укажите корректный контактный телефон (от 7 до 15 цифр)')
+    if phone:
+        normalized = normalize_phone(phone)
+        if normalized:
+            fields['contact_phone'] = normalized
+        elif phone != previous.get('contact_phone'):
+            raise ModerationError('Укажите российский номер телефона в формате +7 (___) ___-__-__')
     return fields
 
 

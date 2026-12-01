@@ -121,21 +121,80 @@ function serviceFormFields(service = {}) {
  return `<label class="field service-title-field">Название<input name="title" minlength="3" maxlength="100" required value="${esc(service.title)}"></label>
   <label class="field">Стоимость, ₽<input name="price" type="number" min="0" max="1000000" required value="${service.price ?? ''}"></label>
   <label class="field">Длительность, мин<input name="duration" type="number" min="15" max="480" required value="${service.duration ?? 60}"></label>
+  ${serviceCategoryFields()}
   <label class="field">Формат<select name="mode">${['Выезд','У специалиста','Онлайн','Группа'].map(mode =>
    `<option ${mode === service.mode ? 'selected' : ''}>${mode}</option>`).join('')}</select></label>
-  ${serviceCategoryFields()}
+  <label class="field">Контактный телефон
+   <input name="contact_phone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="+7 (___) ___-__-__" value="${esc(service.contact_phone)}"></label>
   <label class="field service-address-field"><span>Адрес оказания услуги</span>
    <input name="service_address" minlength="5" maxlength="250" value="${esc(service.service_address)}">
    <small class="muted">Этот адрес увидят посетители каталога.</small></label>
-  <label class="field">Контактный телефон
-   <input name="contact_phone" type="tel" maxlength="32" autocomplete="tel" value="${esc(service.contact_phone)}"></label>
   <label class="field service-instructions-field">Инструкции для клиента
    <textarea name="contact_instructions" maxlength="1000" placeholder="Например, как найти вход или подключиться к встрече">${esc(service.contact_instructions)}</textarea>
    <small class="muted">Телефон и инструкции доступны участникам после записи.</small></label>`;
 }
 
+function bindServicePhone(input) {
+ const initial = input.value;
+ const localDigits = value => {
+  const digits = value.replace(/[^0-9]/g, '');
+  return value.startsWith('+7') || /^[78][0-9]{10}$/.test(digits)
+   ? digits.slice(1) : digits;
+ };
+ const format = digits => digits
+  ? '+7 (' + digits.slice(0, 3) + (digits.length >= 3 ? ') ' : '') +
+    digits.slice(3, 6) + (digits.length > 6 ? '-' + digits.slice(6, 8) : '') +
+    (digits.length > 8 ? '-' + digits.slice(8, 10) : '') : '';
+ const complete = digits => /^[3489][0-9]{9}$/.test(digits);
+ const originalDigits = localDigits(initial);
+ if (complete(originalDigits) && (!initial.startsWith('+') || initial.startsWith('+7'))) {
+  input.defaultValue = format(originalDigits);
+ }
+ const update = (digits, count = digits.length) => {
+  input.value = format(digits);
+  input.setCustomValidity(!digits || complete(digits) ? '' : 'Введите 10 цифр российского номера после +7.');
+  let position = digits && count ? input.value.length : Math.min(4, input.value.length);
+  if (digits && count < digits.length) {
+   for (let i = 4, seen = 0; i < input.value.length; i++) {
+    if (/[0-9]/.test(input.value[i]) && ++seen >= count) { position = i + 1; break; }
+   }
+  }
+  input.setSelectionRange(position, position);
+ };
+ input.addEventListener('beforeinput', event => {
+  if (event.inputType !== 'deleteContentBackward' || input.selectionStart !== input.selectionEnd ||
+      !input.value.startsWith('+7 (') || input.selectionStart < 4 ||
+      /[0-9]/.test(input.value[input.selectionStart - 1])) return;
+  event.preventDefault();
+  const digits = localDigits(input.value);
+  const count = localDigits(input.value.slice(0, input.selectionStart)).length;
+  update(count ? digits.slice(0, count - 1) + digits.slice(count) : digits, Math.max(0, count - 1));
+ });
+ input.addEventListener('input', () => {
+  const count = localDigits(input.value.slice(0, input.selectionStart)).length;
+  update(localDigits(input.value).slice(0, 10), count);
+ });
+ input.addEventListener('paste', event => {
+  const pasted = event.clipboardData.getData('text').trim();
+  if (!pasted) return;
+  event.preventDefault();
+  const digits = localDigits(pasted);
+  if ((pasted.startsWith('+') && !pasted.startsWith('+7')) || digits.length > 10) {
+   input.setCustomValidity('Вставьте российский номер в формате +7 (___) ___-__-__.');
+   input.reportValidity();
+   return;
+  }
+  const wholeNumber = digits.length === 10;
+  const before = wholeNumber ? '' : localDigits(input.value.slice(0, input.selectionStart));
+  const after = wholeNumber ? '' : input.value.slice(Math.max(4, input.selectionEnd)).replace(/[^0-9]/g, '');
+  update((before + digits + after).slice(0, 10), before.length + digits.length);
+ });
+}
+
 function bindServiceForm(form, path, categories, initialCategory, inModal = false) {
  bindServiceCategories(form, categories, initialCategory);
+ const phone = form.elements.contact_phone;
+ bindServicePhone(phone);
  const mode = form.elements.mode;
  const address = form.elements.service_address;
  const syncAddress = () => {
@@ -160,6 +219,7 @@ function bindServiceForm(form, path, categories, initialCategory, inModal = fals
    if (path === '/master/services') {
     await submitOperation(path, data);
     form.reset();
+    phone.setCustomValidity('');
     syncAddress();
     form.updateServiceDirectory(categories);
    } else {

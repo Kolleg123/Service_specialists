@@ -10,7 +10,7 @@ from tests.test_service_moderation import decision
 
 SERVICE = {'title': 'Тест условий визита', 'category_id': 'plumbing', 'mode': 'У специалиста',
            'price': 500, 'duration': 60, 'service_address': 'Киров, ул. Тестовая, 15',
-           'contact_phone': '+1 (202) 555-0143', 'contact_instructions': 'Позвонить перед визитом'}
+           'contact_phone': '+78332250000', 'contact_instructions': 'Позвонить перед визитом'}
 
 
 def publish(master, admin, **changes):
@@ -113,3 +113,22 @@ def test_travel_address_validation_and_visibility(app):
 ])
 def test_service_fields_are_validated(app, changes):
     assert post(client(app, 'master'), '/master/services', {**SERVICE, **changes}).status_code == 400
+
+
+@pytest.mark.parametrize('phone', ['8 (8332) 25-00-00', '8332250000', '+7 (833) 225-00-00'])
+def test_new_service_phone_is_stored_internationally(app, phone):
+    master = client(app, 'master')
+    response = post(master, '/master/services', {**SERVICE, 'contact_phone': phone})
+    assert response.status_code == 201
+    service = next(item for item in master.get('/api/master').json['services'] if item['id'] == response.json['id'])
+    assert service['contact_phone'] == '+78332250000'
+
+
+def test_legacy_international_phone_can_be_kept_during_edit(app):
+    master = client(app, 'master')
+    service = master.get('/api/master').json['services'][0]
+    response = post(master, f"/master/services/{service['id']}/edit",
+                    {**service, 'title': 'Изменённая услуга'})
+    assert response.status_code == 200
+    updated = next(item for item in master.get('/api/master').json['services'] if item['id'] == service['id'])
+    assert updated['draft']['contact_phone'] == service['contact_phone']

@@ -1,7 +1,9 @@
 """Database migrations and resumable demo data initialization."""
+import json
 from datetime import datetime, timedelta
 from werkzeug.security import generate_password_hash
 
+from backend.auth.phone import normalize_phone
 from backend.auth.identity import available_username
 from backend.support import initialize_support
 from backend.bookings.payments import PAYMENT_SCHEMA
@@ -168,6 +170,20 @@ def migrate_service_moderation(connection):
     booking_columns = {row['name'] for row in connection.execute('PRAGMA table_info(bookings)')}
     if 'cancel_reason' not in booking_columns:
         connection.execute('ALTER TABLE bookings ADD COLUMN cancel_reason TEXT')
+
+
+def migrate_service_phones(connection):
+    if not connection.execute("INSERT OR IGNORE INTO seed_meta(name,value) VALUES('russian_service_phones','1')").rowcount:
+        return
+    for row in connection.execute('SELECT id,contact_phone,draft FROM services'):
+        phone = row['contact_phone']
+        if phone and (normalized := normalize_phone(phone)) and normalized != phone:
+            connection.execute('UPDATE services SET contact_phone=? WHERE id=?', (normalized, row['id']))
+        draft = json.loads(row['draft']) if row['draft'] else {}
+        phone = draft.get('contact_phone')
+        if phone and (normalized := normalize_phone(phone)) and normalized != phone:
+            draft['contact_phone'] = normalized
+            connection.execute('UPDATE services SET draft=? WHERE id=?', (json.dumps(draft, ensure_ascii=False), row['id']))
 
 
 def migrate_booking_details(connection):
@@ -355,6 +371,7 @@ def initialize_database(connection, current_time, demo_mode):
     connection.execute('''CREATE UNIQUE INDEX IF NOT EXISTS booking_active_user_slot
         ON bookings(user_id,slot_id) WHERE status='confirmed' ''')
     migrate_booking_details(connection)
+    migrate_service_phones(connection)
     initialize_support(connection)
     connection.execute(PAYMENT_SCHEMA)
     connection.execute('CREATE INDEX IF NOT EXISTS payment_by_booking ON booking_payments(booking_id)')
