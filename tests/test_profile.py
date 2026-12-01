@@ -231,8 +231,8 @@ def test_admin_revokes_specialist_with_reason_and_retains_history(app):
     admin_id = admin.get('/api/session').json['user']['id']
     assert mutate(admin, 'POST', f'/admin/users/{admin_id}/revoke-specialist', json=reason).status_code == 403
     with sqlite3.connect(app.config['DATABASE']) as connection:
-        booking_id = connection.execute('''SELECT b.id FROM bookings b JOIN slots s ON s.id=b.slot_id
-            WHERE s.specialist_id=? LIMIT 1''', (user['specialist_id'],)).fetchone()[0]
+        booking_id = connection.execute('''SELECT b.id FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
+            WHERE v.specialist_id=? LIMIT 1''', (user['specialist_id'],)).fetchone()[0]
         connection.execute("UPDATE bookings SET status='confirmed' WHERE id=?", (booking_id,))
     assert mutate(admin, 'POST', path, json=reason).status_code == 409
     with sqlite3.connect(app.config['DATABASE']) as connection:

@@ -152,7 +152,7 @@ def test_upgrade_preserves_published_services_manual_slots_and_read_notification
         draft = json.dumps({'title': 'Диагностика электрики', 'price': 500, 'duration': 60, 'mode': 'Онлайн'})
         connection.execute("""INSERT INTO services(id,specialist_id,title,price,duration,mode,draft,draft_status)
             VALUES(100,99,'Установка смесителя',500,60,'Выезд',?,'pending')""", (draft,))
-        connection.execute('INSERT INTO slots(id,specialist_id,service_id,starts_at,capacity) VALUES(99,99,99,?,1)',
+        connection.execute('INSERT INTO slots(id,service_id,starts_at,capacity) VALUES(99,99,?,1)',
                            (starts_at,))
         connection.execute("""INSERT INTO bookings(id,user_id,slot_id,quantity,status,created_at,total)
             VALUES(99,99,99,1,'confirmed',?,500)""", (starts_at,))

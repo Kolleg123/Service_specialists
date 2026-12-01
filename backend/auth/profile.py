@@ -117,10 +117,10 @@ def retire_specialist(connection, specialist_id, *, remove_identity=False):
                                     (specialist_id,)).fetchone()
     if not specialist:
         raise ProfileError('Специалист не найден', 404)
-    if connection.execute("""SELECT 1 FROM bookings b JOIN slots s ON s.id=b.slot_id
-            WHERE s.specialist_id=? AND b.status='confirmed' LIMIT 1""", (specialist_id,)).fetchone():
+    if connection.execute("""SELECT 1 FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
+            WHERE v.specialist_id=? AND b.status='confirmed' LIMIT 1""", (specialist_id,)).fetchone():
         raise ProfileError('Сначала отмените предстоящие записи специалиста и завершите прошедшие', 409)
-    connection.execute('UPDATE slots SET active=0 WHERE specialist_id=?', (specialist_id,))
+    connection.execute('UPDATE slots SET active=0 WHERE service_id IN (SELECT id FROM services WHERE specialist_id=?)', (specialist_id,))
     connection.execute('UPDATE services SET active=0,deleted=1,revision=revision+1 WHERE specialist_id=? AND deleted=0',
                        (specialist_id,))
     connection.execute('DELETE FROM specialist_schedules WHERE specialist_id=?', (specialist_id,))

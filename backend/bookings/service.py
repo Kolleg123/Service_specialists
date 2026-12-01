@@ -33,7 +33,7 @@ def slot_interval(slot):
 def _occupied(connection, specialist_id):
     return connection.execute('''SELECT s.id,s.starts_at,s.ends_at,s.booking_mode,v.duration
         FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
-        WHERE s.specialist_id=? AND b.status='confirmed' GROUP BY s.id''', (specialist_id,)).fetchall()
+        WHERE v.specialist_id=? AND b.status='confirmed' GROUP BY s.id''', (specialist_id,)).fetchall()
 
 
 def _occupied_intervals(connection, specialist_id):
@@ -54,8 +54,8 @@ def _free(intervals, start, end, shared_slot=None):
 
 def _daily_usage(connection, specialist_id):
     days = connection.execute('''SELECT substr(s.starts_at,1,10) day
-        FROM bookings b JOIN slots s ON s.id=b.slot_id
-        WHERE s.specialist_id=? AND b.status IN ('confirmed','completed')''', (specialist_id,))
+        FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
+        WHERE v.specialist_id=? AND b.status IN ('confirmed','completed')''', (specialist_id,))
     return Counter(row['day'] for row in days)
 
 
@@ -96,12 +96,12 @@ def _scheduled_slots(connection, schedule, services, current_time, requested_day
 
 
 def _manual_slots(connection, specialist_id, current_time, service_id):
-    rows = connection.execute(f'''SELECT s.*,v.title service,v.duration,v.price,v.mode,{PUBLIC_DETAILS},
+    rows = connection.execute(f'''SELECT s.*,v.specialist_id,v.title service,v.duration,v.price,v.mode,{PUBLIC_DETAILS},
         s.capacity-COALESCE((SELECT SUM(b.quantity) FROM bookings b
             WHERE b.slot_id=s.id AND b.status='confirmed'),0) remaining
         FROM slots s JOIN services v ON s.service_id=v.id
-        JOIN specialists p ON p.id=s.specialist_id
-        WHERE s.specialist_id=? AND s.booking_mode='manual' AND s.active=1 AND {PUBLIC_SERVICE}
+        JOIN specialists p ON p.id=v.specialist_id
+        WHERE v.specialist_id=? AND s.booking_mode='manual' AND s.active=1 AND {PUBLIC_SERVICE}
           AND (? IS NULL OR v.id=?) ORDER BY s.starts_at''', (specialist_id, service_id, service_id))
     intervals = None
     for row in rows:
@@ -148,14 +148,14 @@ def _select_scheduled_slot(connection, service_id, data, current_time):
 
 
 def _persist_slot(connection, slot):
-    keys = ('specialist_id', 'service_id', 'booking_mode', 'starts_at', 'ends_at')
+    keys = ('service_id', 'booking_mode', 'starts_at', 'ends_at')
     values = tuple(slot[key] for key in keys)
-    existing = connection.execute('''SELECT id FROM slots WHERE specialist_id=? AND service_id=?
+    existing = connection.execute('''SELECT id FROM slots WHERE service_id=?
         AND booking_mode=? AND starts_at=? AND ends_at=?''', values).fetchone()
     if existing:
         return existing['id']
     return connection.execute('''INSERT INTO slots
-        (specialist_id,service_id,booking_mode,starts_at,ends_at,capacity) VALUES(?,?,?,?,?,1)''', values).lastrowid
+        (service_id,booking_mode,starts_at,ends_at,capacity) VALUES(?,?,?,?,1)''', values).lastrowid
 
 
 def create_booking(connection, user_id, data, clock):
@@ -184,8 +184,8 @@ def create_booking(connection, user_id, data, clock):
         raise BookingError('Войдите в личный кабинет', 401)
     current_time = clock()
     if mode == 'manual':
-        slot = connection.execute(f'''SELECT s.*,v.mode,v.price,v.duration,v.service_address FROM slots s
-            JOIN services v ON v.id=s.service_id JOIN specialists p ON p.id=s.specialist_id
+        slot = connection.execute(f'''SELECT s.*,v.specialist_id,v.mode,v.price,v.duration,v.service_address FROM slots s
+            JOIN services v ON v.id=s.service_id JOIN specialists p ON p.id=v.specialist_id
             WHERE s.id=? AND s.active=1 AND s.booking_mode='manual' AND {PUBLIC_SERVICE}''',
             (slot_id,)).fetchone()
         if not slot or schedule_for(connection, slot['specialist_id']) is not None:

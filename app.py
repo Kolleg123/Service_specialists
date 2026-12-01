@@ -576,8 +576,8 @@ def create_app(test_config=None):
         elif notice['booking_id'] is not None:
             row = c.execute("""SELECT b.id,b.user_id,b.status,b.cancel_reason,s.starts_at,s.booking_mode,
                 v.title,p.name specialist FROM bookings b JOIN slots s ON s.id=b.slot_id
-                JOIN services v ON v.id=s.service_id JOIN specialists p ON p.id=s.specialist_id
-                WHERE b.id=? AND (b.user_id=? OR s.specialist_id=?)""",
+                JOIN services v ON v.id=s.service_id JOIN specialists p ON p.id=v.specialist_id
+                WHERE b.id=? AND (b.user_id=? OR v.specialist_id=?)""",
                             (notice['booking_id'], user['id'],
                              user['specialist_id'] if user['role'] == 'master' else None)).fetchone()
             if row:
@@ -659,7 +659,7 @@ def create_app(test_config=None):
         if client_view:
             where, params = 'b.user_id=?', (user['id'],)
         elif role == 'master':
-            where, params = 's.specialist_id=?', (user['specialist_id'],)
+            where, params = 'v.specialist_id=?', (user['specialist_id'],)
         elif role == 'admin':
             where, params = '1=1', ()
         else:
@@ -668,12 +668,12 @@ def create_app(test_config=None):
             payments.due(where, params, limit=1)
         with db() as c:
             application = latest_application(c, user['id']) if client_view else None
-            bookings = c.execute(f'''SELECT b.*,s.starts_at,s.ends_at slot_ends_at,s.booking_mode,s.specialist_id,s.capacity,v.title service,v.mode,
+            bookings = c.execute(f'''SELECT b.*,s.starts_at,s.ends_at slot_ends_at,s.booking_mode,v.specialist_id,s.capacity,v.title service,v.mode,
                 pay.status payment_status,pay.refund_status,pay.shop_id payment_shop,pay.created_at payment_created,
                 pay.refund_started_at refund_started,pay.refund_id provider_refund_id,
                 CASE WHEN s.ends_at IS NOT NULL AND s.booking_mode!='day' THEN ROUND((julianday(s.ends_at)-julianday(s.starts_at))*1440) ELSE v.duration END duration,p.name specialist,p.photo,u.name client
                 FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
-                JOIN specialists p ON p.id=s.specialist_id JOIN users u ON u.id=b.user_id
+                JOIN specialists p ON p.id=v.specialist_id JOIN users u ON u.id=b.user_id
                 LEFT JOIN booking_payments pay ON pay.rowid=(
                     SELECT rowid FROM booking_payments WHERE booking_id=b.id ORDER BY rowid DESC LIMIT 1)
                 WHERE {where} ORDER BY datetime(b.created_at) DESC,b.id DESC''', params).fetchall()
@@ -774,7 +774,7 @@ def create_app(test_config=None):
             c.execute('BEGIN IMMEDIATE')
             if not account(c, user['id']):
                 return fail('Войдите в личный кабинет', 401)
-            b = c.execute('SELECT b.*,s.specialist_id,s.starts_at,s.ends_at slot_ends_at,v.duration FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id WHERE b.id=? AND b.user_id=? AND b.status="completed"', (d.get('booking_id'), user['id'])).fetchone()
+            b = c.execute('SELECT b.*,v.specialist_id,s.starts_at,s.ends_at slot_ends_at,v.duration FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id WHERE b.id=? AND b.user_id=? AND b.status="completed"', (d.get('booking_id'), user['id'])).fetchone()
             if not b:
                 return fail('Отзыв доступен после завершённой встречи', 403)
             if now() < booking_interval(b)[1]:
@@ -835,8 +835,8 @@ def create_app(test_config=None):
                 WHERE s.service_id=v.id AND b.status='confirmed' AND s.starts_at>?) upcoming_count
                 FROM services v WHERE v.specialist_id=? AND v.deleted=0''',
                                  (now().isoformat(timespec='minutes'), user['specialist_id'])).fetchall()
-            slots = c.execute('''SELECT s.*,v.title service,COALESCE((SELECT SUM(quantity) FROM bookings WHERE slot_id=s.id AND status='confirmed'),0) booked
-                FROM slots s JOIN services v ON v.id=s.service_id WHERE s.specialist_id=? AND v.deleted=0 AND s.booking_mode='manual' AND s.starts_at>? ORDER BY s.starts_at''', (user['specialist_id'], now().isoformat(timespec='minutes'))).fetchall()
+            slots = c.execute('''SELECT s.*,v.specialist_id,v.title service,COALESCE((SELECT SUM(quantity) FROM bookings WHERE slot_id=s.id AND status='confirmed'),0) booked
+                FROM slots s JOIN services v ON v.id=s.service_id WHERE v.specialist_id=? AND v.deleted=0 AND s.booking_mode='manual' AND s.starts_at>? ORDER BY s.starts_at''', (user['specialist_id'], now().isoformat(timespec='minutes'))).fetchall()
             schedule = schedule_for(c, user['specialist_id'])
             categories = category_groups(c)
         result = dict(services=[service_details(r) for r in services], slots=[dict(r) for r in slots],
@@ -921,7 +921,7 @@ def create_app(test_config=None):
             if service['mode'] != 'Группа' and cap != 1:
                 return fail('Несколько мест доступны только для групповой услуги')
             end = starts + timedelta(minutes=service['duration'])
-            existing = c.execute('SELECT s.starts_at,v.duration FROM slots s JOIN services v ON v.id=s.service_id WHERE s.specialist_id=? AND s.active=1 AND s.booking_mode="manual"', (user['specialist_id'],)).fetchall()
+            existing = c.execute('SELECT s.starts_at,v.duration FROM slots s JOIN services v ON v.id=s.service_id WHERE v.specialist_id=? AND s.active=1 AND s.booking_mode="manual"', (user['specialist_id'],)).fetchall()
             try:
                 occupied = [(datetime.fromisoformat(r['starts_at']), r['duration']) for r in existing]
                 if any(start.tzinfo is not None for start, _ in occupied):
@@ -930,8 +930,8 @@ def create_app(test_config=None):
                 return fail('В расписании специалиста обнаружена некорректная дата', 409)
             if any(starts < start + timedelta(minutes=duration) and end > start for start, duration in occupied):
                 return fail('Этот интервал пересекается с другим слотом', 409)
-            ident = c.execute('INSERT INTO slots(specialist_id,service_id,starts_at,capacity) VALUES(?,?,?,?)',
-                              (user['specialist_id'], service['id'], starts.isoformat(timespec='minutes'), cap)).lastrowid
+            ident = c.execute('INSERT INTO slots(service_id,starts_at,capacity) VALUES(?,?,?)',
+                              (service['id'], starts.isoformat(timespec='minutes'), cap)).lastrowid
             result = op.save(dict(ok=True, id=ident))
         return jsonify(result), 201
 
@@ -940,7 +940,7 @@ def create_app(test_config=None):
     def close_slot(user, ident):
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
-            slot = c.execute('SELECT * FROM slots WHERE id=? AND specialist_id=? AND booking_mode="manual"', (ident, user['specialist_id'])).fetchone()
+            slot = c.execute('SELECT s.id FROM slots s JOIN services v ON v.id=s.service_id WHERE s.id=? AND v.specialist_id=? AND s.booking_mode="manual"', (ident, user['specialist_id'])).fetchone()
             if not slot:
                 return fail('Слот не найден', 404)
             if c.execute('SELECT id FROM bookings WHERE slot_id=? AND status="confirmed"', (ident,)).fetchone():

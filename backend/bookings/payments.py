@@ -303,7 +303,7 @@ class Payments:
         timestamp = int(time.time())
         with self.db() as connection:
             ids = [row['id'] for row in connection.execute(f'''SELECT p.id FROM booking_payments p
-                JOIN bookings b ON b.id=p.booking_id JOIN slots s ON s.id=b.slot_id
+                JOIN bookings b ON b.id=p.booking_id JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
                 WHERE ({where}) AND p.shop_id=? AND p.next_check_at<=? AND (
                     p.status IN ('pending','waiting_for_capture')
                     OR (p.status='creating' AND p.created_at>?)
