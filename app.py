@@ -29,7 +29,7 @@ from backend.notifications_delivery import deliver_pending
 from backend.bookings.reminders import schedule_reminders
 from backend.backup import backup_database, restore_database, check_database
 from backend.auth.profile import (AVATAR_NAME, IMAGE_TYPES, ProfileError, account, remove_unused_avatars,
-                                  retire_account, retire_specialist, set_avatar, update_details, validate_avatar)
+                                  photo_submission, retire_account, retire_specialist, set_avatar, update_details, validate_avatar)
 from backend.database.category_management import admin_directory, remove_category, save_category
 from backend.database.service_categories import active_category_id, category_groups
 from backend.support import STATUSES, create_support, support_items, update_support
@@ -181,13 +181,21 @@ def create_app(test_config=None):
     def index():
         return send_from_directory(app.static_folder, 'index.html')
 
+    def user_payload(connection, user):
+        fields = ('id', 'name', 'username', 'email', 'role', 'specialist_id', 'avatar')
+        profile = {field: user[field] for field in fields}
+        if user['role'] == 'master':
+            photo = photo_submission(connection, user['specialist_id'])
+            profile['photo_submission'] = dict(photo) if photo else None
+        return profile
+
     @app.get('/api/session')
     def current():
         session.setdefault('csrf', secrets.token_hex(24))
         with db() as c:
             user = session_user(c)
-        fields = ('id', 'name', 'username', 'email', 'role', 'specialist_id', 'avatar')
-        response = jsonify(user={field: user[field] for field in fields} if user else None,
+            profile = user_payload(c, user) if user else None
+        response = jsonify(user=profile,
                            csrf=session['csrf'], demo_mode=demo_mode)
         response.headers['Cache-Control'] = 'no-store'
         return response
@@ -359,7 +367,7 @@ def create_app(test_config=None):
     @auth(*CUSTOMER_ROLES)
     def update_avatar(user):
         image = request.files.get('avatar')
-        extension = validate_avatar(image)
+        extension, encoded = validate_avatar(image)
         filename = f"user-{user['id']}-{secrets.token_hex(12)}{extension}"
         path = uploads / filename
         uploads.mkdir(parents=True, exist_ok=True)
@@ -367,9 +375,13 @@ def create_app(test_config=None):
         try:
             with path.open('xb') as target:
                 created = True
-                image.save(target)
+                target.write(encoded)
             with db() as c:
-                previous = set_avatar(c, user['id'], f'/uploads/{filename}')
+                c.execute('BEGIN IMMEDIATE')
+                owner = session_user(c)
+                if not owner or owner['role'] not in CUSTOMER_ROLES:
+                    raise ProfileError('Недостаточно прав', 403)
+                previous = set_avatar(c, owner, f'/uploads/{filename}', now())
         except Exception:
             if created:
                 path.unlink(missing_ok=True)
@@ -377,19 +389,83 @@ def create_app(test_config=None):
         cleanup_avatars(previous)
         return current()
 
+    @app.delete('/api/profile/avatar')
+    @auth(*CUSTOMER_ROLES)
+    def delete_avatar(user):
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            owner = session_user(c)
+            if not owner or owner['role'] not in CUSTOMER_ROLES:
+                return fail('Недостаточно прав', 403)
+            previous = set_avatar(c, owner, None, now())
+        cleanup_avatars(previous)
+        return current()
+
     @app.get('/uploads/<name>')
     def uploaded_file(name):
-        if not AVATAR_NAME.fullmatch(name):
+        if not AVATAR_NAME.fullmatch(name) or (uploads / name).is_symlink():
             return fail('Файл не найден', 404)
         with db() as c:
             url = f'/uploads/{name}'
-            if not c.execute('SELECT 1 FROM users WHERE avatar=? UNION ALL SELECT 1 FROM specialists WHERE photo=?',
-                             (url, url)).fetchone():
-                return fail('Файл не найден', 404)
+            public = c.execute('SELECT 1 FROM users WHERE avatar=? UNION ALL SELECT 1 FROM specialists WHERE photo=?',
+                               (url, url)).fetchone()
+            if not public:
+                viewer = session_user(c)
+                submission = c.execute('SELECT user_id FROM specialist_photos WHERE url=?', (url,)).fetchone()
+                if not submission or not viewer or not (viewer['role'] == 'admin' or
+                        viewer['role'] == 'master' and viewer['id'] == submission['user_id']):
+                    return fail('Файл не найден', 404)
         response = send_from_directory(uploads, name, mimetype=IMAGE_TYPES[Path(name).suffix][1])
         response.headers['X-Content-Type-Options'] = 'nosniff'
-        response.headers['Cache-Control'] = 'no-cache'
+        response.headers['Cache-Control'] = 'no-cache' if public else 'private, no-store'
         return response
+
+    @app.get('/api/admin/photos')
+    @auth('admin')
+    def admin_photos(user):
+        with db() as c:
+            rows = c.execute('''SELECT f.id,f.url,f.status,f.reason,f.created_at,p.name specialist
+                FROM specialist_photos f JOIN specialists p ON p.id=f.specialist_id
+                ORDER BY (f.status='pending') DESC,f.id DESC''').fetchall()
+        response = jsonify(photos=[dict(row) for row in rows])
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.post('/api/admin/photos/<int:ident>/decision')
+    @auth('admin')
+    def review_photo(user, ident):
+        data = request.get_json()
+        status = data.get('status')
+        reason = data.get('reason', '')
+        if status not in ('approved', 'rejected'):
+            return fail('Выберите решение по фотографии')
+        if status == 'rejected' and (not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500):
+            return fail('Укажите причину отклонения (до 500 символов)')
+        reason = reason.strip() if status == 'rejected' else None
+        previous = ()
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            admin = session_user(c)
+            if not admin or admin['role'] != 'admin':
+                return fail('Недостаточно прав', 403)
+            photo = c.execute('''SELECT f.*,p.photo previous_photo,u.avatar FROM specialist_photos f
+                JOIN specialists p ON p.id=f.specialist_id JOIN users u ON u.id=f.user_id
+                WHERE f.id=? AND p.deleted=0 AND u.role='master' AND u.specialist_id=p.id''', (ident,)).fetchone()
+            if not photo or photo['status'] != 'pending':
+                return fail('Заявка на фото изменилась. Обновите список.', 409)
+            if status == 'approved':
+                c.execute('UPDATE specialists SET photo=? WHERE id=?', (photo['url'], photo['specialist_id']))
+                c.execute('UPDATE users SET avatar=? WHERE id=?', (photo['url'], photo['user_id']))
+                previous = (photo['previous_photo'], photo['avatar'])
+            c.execute('UPDATE specialist_photos SET status=?,reason=? WHERE id=?', (status, reason, ident))
+            message = 'Фотография опубликована.' if status == 'approved' else 'Фотография отклонена. Причина: ' + reason
+            c.execute('INSERT INTO notifications(user_id,event,message,created_at) VALUES(?,?,?,?)',
+                      (photo['user_id'], 'admin_message', json.dumps({'subject': 'Модерация фотографии', 'body': message},
+                                                                   ensure_ascii=False), now().isoformat(timespec='seconds')))
+            audit(c, user['id'], 'photo_' + status, 'specialist', photo['specialist_id'],
+                  {'status': 'pending'}, {'status': status}, reason)
+        cleanup_avatars(previous)
+        return jsonify(ok=True)
 
     @app.delete('/api/account')
     @auth(*CUSTOMER_ROLES)
@@ -410,11 +486,11 @@ def create_app(test_config=None):
             if c.execute("SELECT 1 FROM users WHERE specialist_id=? AND role='master'", (ident,)).fetchone():
                 return fail('У профиля есть аккаунт. Снимите права в разделе «Пользователи» с указанием причины', 409)
             before = c.execute('SELECT id,name,active,deleted FROM specialists WHERE id=?', (ident,)).fetchone()
-            photo = retire_specialist(c, ident)
+            photos = retire_specialist(c, ident)
             after = c.execute('SELECT id,name,active,deleted FROM specialists WHERE id=?', (ident,)).fetchone()
             audit(c, user['id'], 'specialist_deleted', 'specialist', ident,
                   dict(before) if before else None, dict(after) if after else None, None)
-        cleanup_avatars((photo,))
+        cleanup_avatars(photos)
         return jsonify(ok=True)
 
     @app.get('/api/catalog')
@@ -687,9 +763,11 @@ def create_app(test_config=None):
                     'support': c.execute("SELECT count(*) FROM support_requests WHERE status='pending'").fetchone()[0],
                     'service-applications': c.execute("""SELECT count(*) FROM services
                         WHERE deleted=0 AND COALESCE(draft_status,moderation_status)='pending'""").fetchone()[0],
+                    'photo-moderation': c.execute("SELECT count(*) FROM specialist_photos WHERE status='pending'").fetchone()[0],
                     'specialist-applications': c.execute("""SELECT count(*) FROM specialist_applications
                         WHERE status='pending'""").fetchone()[0],
                 }
+            profile = user_payload(c, user)
         current_time = now()
         reviewed_ids = {r['booking_id'] for r in reviews}
         rows = []
@@ -709,7 +787,7 @@ def create_app(test_config=None):
             rows.append(row)
         return jsonify(bookings=rows, pending=pending, searches=[dict(r) for r in searches], reviews=[dict(r) for r in reviews],
                        specialist_application=application, specialist_categories=profile_groups,
-                       user={key: user[key] for key in ('id', 'name', 'username', 'email', 'role', 'specialist_id', 'avatar')},
+                       user=profile,
                        server_now=current_time.isoformat(timespec='seconds'))
 
     def apply_booking_transition(user, ident, action):
@@ -1103,7 +1181,7 @@ def create_app(test_config=None):
                         reason = data.get('reason')
                         if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
                             return fail('Укажите причину снятия прав (до 500 символов)')
-                        previous_photos = (retire_specialist(c, target['specialist_id']),)
+                        previous_photos = retire_specialist(c, target['specialist_id'])
                         c.execute('INSERT INTO notifications(user_id,event,message,created_at) VALUES(?,?,?,?)',
                                   (ident, 'specialist_revoked', 'Причина: ' + reason.strip(), now().isoformat(timespec='seconds')))
                     c.execute('UPDATE users SET role=? WHERE id=?', (role, ident))

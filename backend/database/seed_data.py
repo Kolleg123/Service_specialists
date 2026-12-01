@@ -16,6 +16,15 @@ CREATE TABLE IF NOT EXISTS specialists(id INTEGER PRIMARY KEY,name TEXT,professi
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,name TEXT,username TEXT,email TEXT UNIQUE,password TEXT,role TEXT,specialist_id INTEGER REFERENCES specialists(id),avatar TEXT);
 CREATE TABLE IF NOT EXISTS services(id INTEGER PRIMARY KEY,specialist_id INTEGER REFERENCES specialists(id),title TEXT,price INTEGER,duration INTEGER,mode TEXT,active INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS slots(id INTEGER PRIMARY KEY,service_id INTEGER REFERENCES services(id),starts_at TEXT,capacity INTEGER CHECK(capacity>0),active INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS specialist_photos(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    specialist_id INTEGER NOT NULL UNIQUE REFERENCES specialists(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    url TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+    reason TEXT,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS specialist_schedules(
     specialist_id INTEGER PRIMARY KEY REFERENCES specialists(id) ON DELETE CASCADE,
     mode TEXT NOT NULL CHECK(mode IN ('time','day')),

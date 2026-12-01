@@ -653,3 +653,8 @@ button.directory-delete:not(.outline):not(.text-button) {background:#963d42; col
 @media (max-width: 560px) {
  .service-form { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 }
+
+.photo-moderation-card { display: grid; grid-template-columns: minmax(80px, 160px) minmax(0, 1fr); align-items: start; gap: 18px; }
+.photo-moderation-card img { width: 100%; max-height: 180px; object-fit: contain; border-radius: 8px; background: var(--bg); }
+.photo-moderation-card .dialog-actions { flex-wrap: wrap; }
+#avatar-moderation { margin-top: 8px; }

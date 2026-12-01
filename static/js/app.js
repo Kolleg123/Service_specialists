@@ -514,7 +514,7 @@ async function renderDashboard(background) {
  const sectionPath = {
   schedule:'/master', services:'/master', people:'/admin',
   'specialist-applications':'/admin/specialist-applications',
-  'service-applications':'/admin/service-applications?status=' + serviceApplicationFilter,
+  'service-applications':'/admin/service-applications?status=' + serviceApplicationFilter, 'photo-moderation':'/admin/photos',
   'professional-profile':'/master/profile', support:'/support', categories:'/admin/categories', audit:'/admin/audit', users:'/admin/users'
  }[tab];
  const [data, section] = await Promise.all([
@@ -576,7 +576,7 @@ async function renderDashboard(background) {
  const isClient=user.role==='client' || (hasSpecialistProfile && mode==='client');
  const isMaster=hasSpecialistProfile && !isClient;
  if (hasSpecialistProfile) dashboardMode=mode;
- const tabs=isClient?[['bookings','Мои записи'],['searches','История поиска'],['reviews','Мои отзывы']]:isMaster?[['bookings','Записи клиентов'],['schedule','Моё расписание'],['services','Мои услуги'],['professional-profile','Профиль специалиста']]:[['bookings','Все записи'],['moderation','Модерация отзывов'],['service-applications','Заявки на услуги'],['specialist-applications','Заявки специалистов'],['people','Специалисты и услуги']];
+ const tabs=isClient?[['bookings','Мои записи'],['searches','История поиска'],['reviews','Мои отзывы']]:isMaster?[['bookings','Записи клиентов'],['schedule','Моё расписание'],['services','Мои услуги'],['professional-profile','Профиль специалиста']]:[['bookings','Все записи'],['moderation','Модерация отзывов'],['photo-moderation','Модерация фотографий'],['service-applications','Заявки на услуги'],['specialist-applications','Заявки специалистов'],['people','Специалисты и услуги']];
  if (isAdmin) tabs.push(['support','Обращения'], ['categories','Категории услуг'], ['audit','Журнал действий'], ['users','Пользователи'], ['profile','Профиль']);
  else tabs.push(['support','Поддержка'], ['profile','Профиль']);
  const application=data.specialist_application;
@@ -726,6 +726,8 @@ async function renderDashboard(background) {
  }else if(dashboardTab==='specialist-applications'){
   const {applications}=section;
   renderSpecialistApplications(root, applications);
+ }else if(dashboardTab==='photo-moderation'){
+  renderPhotoModeration(root, section.photos);
  }else if(dashboardTab==='service-applications'){
   const {applications} = section;
   root.innerHTML = `<h2>Заявки на услуги</h2><label class="field">Статус заявки
