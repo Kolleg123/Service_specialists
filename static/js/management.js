@@ -118,18 +118,18 @@ function managementConfirmation(title, description, reason, action, options = {}
 }
 
 function serviceFormFields(service = {}) {
- return `<label class="field">Название<input name="title" minlength="3" maxlength="100" required value="${esc(service.title)}"></label>
+ return `<label class="field service-title-field">Название<input name="title" minlength="3" maxlength="100" required value="${esc(service.title)}"></label>
   <label class="field">Стоимость, ₽<input name="price" type="number" min="0" max="1000000" required value="${service.price ?? ''}"></label>
   <label class="field">Длительность, мин<input name="duration" type="number" min="15" max="480" required value="${service.duration ?? 60}"></label>
   <label class="field">Формат<select name="mode">${['Выезд','У специалиста','Онлайн','Группа'].map(mode =>
    `<option ${mode === service.mode ? 'selected' : ''}>${mode}</option>`).join('')}</select></label>
   ${serviceCategoryFields()}
-  <label class="field"><span>Адрес оказания услуги</span>
+  <label class="field service-address-field"><span>Адрес оказания услуги</span>
    <input name="service_address" minlength="5" maxlength="250" value="${esc(service.service_address)}">
    <small class="muted">Этот адрес увидят посетители каталога.</small></label>
   <label class="field">Контактный телефон
    <input name="contact_phone" type="tel" maxlength="32" autocomplete="tel" value="${esc(service.contact_phone)}"></label>
-  <label class="field">Инструкции для клиента
+  <label class="field service-instructions-field">Инструкции для клиента
    <textarea name="contact_instructions" maxlength="1000" placeholder="Например, как найти вход или подключиться к встрече">${esc(service.contact_instructions)}</textarea>
    <small class="muted">Телефон и инструкции доступны участникам после записи.</small></label>`;
 }
@@ -179,7 +179,7 @@ function bindServiceForm(form, path, categories, initialCategory, inModal = fals
 function renderManagedServices(root, services, categories) {
  if (!$('#service-form', root)) {
   root.innerHTML = `<h2>Мои услуги</h2><div class="service-list"></div>
-   <h3>Добавить услугу</h3><form id="service-form" class="panel form-grid">${serviceFormFields()}
+   <h3>Добавить услугу</h3><form id="service-form" class="panel service-form">${serviceFormFields()}
    <button type="submit" class="button">Добавить услугу +</button><p class="form-error" role="alert"></p></form>`;
   bindServiceForm($('#service-form', root), '/master/services', categories);
  } else {
@@ -203,7 +203,7 @@ function renderManagedServices(root, services, categories) {
   const row = $(`[data-service-id="${service.id}"]`, root);
   $('[data-edit-service]', row).onclick = () => {
    const edited = service.draft ?? service;
-   modal(`<h2>Изменить услугу</h2><form id="edit-service-form">${serviceFormFields(edited)}
+   modal(`<h2>Изменить услугу</h2><form id="edit-service-form" class="service-form">${serviceFormFields(edited)}
     <button type="submit" class="button">Отправить на проверку</button><p class="form-error" role="alert"></p></form>`, 'service-editor');
    bindServiceForm($('#edit-service-form'), `/master/services/${service.id}/edit`, categories, edited.category_id, true);
   };
