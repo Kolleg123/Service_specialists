@@ -250,9 +250,10 @@ function bindProfiles(root=document) {
   profile(Number(button.dataset.profile), Number(button.dataset.preferredService))
    .catch(error => toast(error.message, 'error')));
 }
-function requestPasswordReset() {
+function requestPasswordReset(email = '') {
  modal('<span class="eyebrow">ВОССТАНОВЛЕНИЕ ДОСТУПА</span><h2>Забыли пароль?</h2><p class="muted">Укажите почту, связанную с аккаунтом. Если адрес зарегистрирован, мы отправим инструкцию.</p><form id="reset-request-form"><label class="field">Электронная почта<input name="email" type="email" autocomplete="email" required maxlength="120"></label><p class="form-error" role="alert"></p><button class="button full">Отправить ссылку →</button></form>');
  const form=$('#reset-request-form');
+ form.elements.email.value = email;
  form.onsubmit=async e=>{e.preventDefault();const button=$('button',form);button.disabled=true;try{const r=await api('/password-reset/request',{email:new FormData(form).get('email')});modal('<h2>Проверьте почту</h2><p class="muted">'+esc(r.message)+'</p><button id="back-login" class="button full">Вернуться ко входу</button>');$('#back-login').onclick=()=>login();}catch(err){$('.form-error',form).textContent=err.message;}finally{button.disabled=false;}};
 }
 function resetPasswordPage() {
@@ -270,7 +271,7 @@ function login(after=null,register=false) {
  form.onsubmit=e=>{e.preventDefault();submit(Object.fromEntries(new FormData(form)));};
  $$('[data-demo]').forEach(b=>b.onclick=()=>submit({email:b.dataset.demo+'@svobodno.demo',password:'Demo2026!'}));
  $('#auth-switch').addEventListener('click',()=>login(after,!register));
- $('#forgot-password')?.addEventListener('click',requestPasswordReset);
+ $('#forgot-password')?.addEventListener('click', () => requestPasswordReset());
 }
 let notificationTimer;
 const notificationRequests = new Map();

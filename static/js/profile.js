@@ -335,7 +335,7 @@ function bindPasswordForm(root, beforeEdit) {
   passwordFields.forEach(input => input.type = reveal ? 'text' : 'password');
   showPasswords.textContent = reveal ? 'Скрыть пароли' : 'Показать пароли';
  };
- $('#profile-forgot-password', passwords).onclick = () => requestPasswordReset();
+ $('#profile-forgot-password', passwords).onclick = () => requestPasswordReset(state.user?.email ?? '');
  passwords.onsubmit = event => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(passwords));
