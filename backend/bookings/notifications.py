@@ -11,7 +11,7 @@ MESSAGES = {
 
 
 def notify_booking(connection, booking_id, event, current_time):
-    booking = connection.execute('''SELECT b.user_id,u.role,b.cancel_reason,v.specialist_id,s.starts_at,s.booking_mode,v.title
+    booking = connection.execute('''SELECT b.user_id,u.role,b.cancel_reason,v.specialist_id,s.starts_at,s.booking_mode,COALESCE(b.service_title,v.title) title
         FROM bookings b JOIN users u ON u.id=b.user_id JOIN slots s ON s.id=b.slot_id
         JOIN services v ON v.id=s.service_id WHERE b.id=?''', (booking_id,)).fetchone()
     client_message, master_message = MESSAGES[event]

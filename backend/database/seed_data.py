@@ -5,6 +5,8 @@ from werkzeug.security import generate_password_hash
 
 from backend.auth.phone import normalize_phone
 from backend.auth.identity import available_username
+from backend.database.booking_history import (backfill_booking_terms, enforce_profile_and_review_constraints,
+                                               migrate_booking_terms)
 from backend.support import initialize_support
 from backend.bookings.payments import PAYMENT_SCHEMA
 
@@ -384,6 +386,8 @@ def initialize_database(connection, current_time, demo_mode):
     connection.execute('''CREATE UNIQUE INDEX IF NOT EXISTS booking_active_user_slot
         ON bookings(user_id,slot_id) WHERE status='confirmed' ''')
     migrate_booking_details(connection)
+    migrate_booking_terms(connection)
+    enforce_profile_and_review_constraints(connection)
     migrate_service_phones(connection)
     initialize_support(connection)
     connection.execute(PAYMENT_SCHEMA)
@@ -395,6 +399,7 @@ def initialize_database(connection, current_time, demo_mode):
         seed_demo(connection, current_time)
     backfill_categories(connection)
     backfill_profile_groups(connection)
+    backfill_booking_terms(connection)
 
 
 def seed_demo(connection, current_time):

@@ -167,7 +167,7 @@ def retire_account(connection, user_id, current_time, *, admin=False, locked=Fal
         raise ProfileError('Войдите в личный кабинет', 401)
     if user['role'] not in ('client', 'master') and not (admin and user['role'] == 'admin'):
         raise ProfileError('Удаление этого аккаунта недоступно', 403)
-    bookings = connection.execute("""SELECT s.starts_at,s.ends_at slot_ends_at,v.duration
+    bookings = connection.execute("""SELECT s.starts_at,s.ends_at slot_ends_at,COALESCE(b.service_duration,v.duration) duration
         FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
         WHERE b.user_id=? AND b.status='confirmed'""", (user_id,))
     if any(admin or booking_interval(booking)[1] > current_time for booking in bookings):

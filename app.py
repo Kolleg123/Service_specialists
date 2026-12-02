@@ -662,7 +662,7 @@ def create_app(test_config=None):
                             tab='support', item=items[0])
         elif notice['booking_id'] is not None:
             row = c.execute("""SELECT b.id,b.user_id,b.status,b.cancel_reason,s.starts_at,s.booking_mode,
-                v.title,p.name specialist FROM bookings b JOIN slots s ON s.id=b.slot_id
+                COALESCE(b.service_title,v.title) title,COALESCE(b.specialist_name,p.name) specialist FROM bookings b JOIN slots s ON s.id=b.slot_id
                 JOIN services v ON v.id=s.service_id JOIN specialists p ON p.id=v.specialist_id
                 WHERE b.id=? AND (b.user_id=? OR v.specialist_id=?)""",
                             (notice['booking_id'], user['id'],
@@ -755,10 +755,14 @@ def create_app(test_config=None):
             payments.due(where, params, limit=1)
         with db() as c:
             application = latest_application(c, user['id']) if client_view else None
-            bookings = c.execute(f'''SELECT b.*,s.starts_at,s.ends_at slot_ends_at,s.booking_mode,v.specialist_id,s.capacity,v.title service,v.mode,
+            bookings = c.execute(f'''SELECT b.id,b.user_id,b.slot_id,b.quantity,b.address,b.address_source,b.note,
+                b.status,b.created_at,b.total,b.cancel_reason,b.service_details,
+                s.starts_at,s.ends_at slot_ends_at,s.booking_mode,v.specialist_id,s.capacity,
+                COALESCE(b.service_title,v.title) service,COALESCE(b.service_mode,v.mode) mode,
                 pay.status payment_status,pay.refund_status,pay.shop_id payment_shop,pay.created_at payment_created,
                 pay.refund_started_at refund_started,pay.refund_id provider_refund_id,
-                CASE WHEN s.ends_at IS NOT NULL AND s.booking_mode!='day' THEN ROUND((julianday(s.ends_at)-julianday(s.starts_at))*1440) ELSE v.duration END duration,p.name specialist,p.photo,u.name client
+                COALESCE(b.service_duration,v.duration) duration,
+                COALESCE(b.specialist_name,p.name) specialist,p.photo,u.name client
                 FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
                 JOIN specialists p ON p.id=v.specialist_id JOIN users u ON u.id=b.user_id
                 LEFT JOIN booking_payments pay ON pay.rowid=(
@@ -864,7 +868,7 @@ def create_app(test_config=None):
             c.execute('BEGIN IMMEDIATE')
             if not account(c, user['id']):
                 return fail('Войдите в личный кабинет', 401)
-            b = c.execute('SELECT b.*,v.specialist_id,s.starts_at,s.ends_at slot_ends_at,v.duration FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id WHERE b.id=? AND b.user_id=? AND b.status="completed"', (d.get('booking_id'), user['id'])).fetchone()
+            b = c.execute('SELECT b.*,v.specialist_id,s.starts_at,s.ends_at slot_ends_at,COALESCE(b.service_duration,v.duration) duration FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id WHERE b.id=? AND b.user_id=? AND b.status="completed"', (d.get('booking_id'), user['id'])).fetchone()
             if not b:
                 return fail('Отзыв доступен после завершённой встречи', 403)
             if now() < booking_interval(b)[1]:

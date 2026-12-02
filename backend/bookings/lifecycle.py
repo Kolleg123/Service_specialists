@@ -78,7 +78,7 @@ def transition_booking(connection, user, booking_id, action, clock, reason=None)
     connection.execute('BEGIN IMMEDIATE')
     if not 1 <= booking_id < 2**63:
         raise BookingError('Запись не найдена', 404)
-    booking = connection.execute('''SELECT b.*,s.starts_at,s.ends_at slot_ends_at,v.specialist_id,v.duration
+    booking = connection.execute('''SELECT b.*,s.starts_at,s.ends_at slot_ends_at,v.specialist_id,COALESCE(b.service_duration,v.duration) duration
         FROM bookings b JOIN slots s ON s.id=b.slot_id
         JOIN services v ON v.id=s.service_id WHERE b.id=?''', (booking_id,)).fetchone()
     if not booking:

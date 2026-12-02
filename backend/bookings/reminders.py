@@ -5,7 +5,7 @@ from backend.notifications_delivery import enqueue
 
 def schedule_reminders(connection, current_time, lead_minutes=(1440, 60)):
     window_end = current_time + timedelta(days=2)
-    rows = connection.execute("""SELECT b.id,b.user_id,s.starts_at,b.status,v.title
+    rows = connection.execute("""SELECT b.id,b.user_id,s.starts_at,b.status,COALESCE(b.service_title,v.title) title
         FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
         WHERE b.status='confirmed' AND s.starts_at>? AND s.starts_at<=?
         ORDER BY s.starts_at""", (current_time.isoformat(timespec='minutes'), window_end.isoformat(timespec='minutes'))).fetchall()

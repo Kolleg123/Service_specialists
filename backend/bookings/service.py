@@ -31,7 +31,7 @@ def slot_interval(slot):
 
 
 def _occupied(connection, specialist_id):
-    return connection.execute('''SELECT s.id,s.starts_at,s.ends_at,s.booking_mode,v.duration
+    return connection.execute('''SELECT s.id,s.starts_at,s.ends_at,s.booking_mode,COALESCE(b.service_duration,v.duration) duration
         FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
         WHERE v.specialist_id=? AND b.status='confirmed' GROUP BY s.id''', (specialist_id,)).fetchall()
 
@@ -227,13 +227,17 @@ def create_booking(connection, user_id, data, clock, validate_address):
             raise BookingError('Вы уже записаны на это время', 409)
     else:
         slot_id = _persist_slot(connection, slot)
-    service = connection.execute('''SELECT mode,service_address,contact_phone,contact_instructions
-        FROM services WHERE id=?''', (slot['service_id'],)).fetchone()
+    service = connection.execute('''SELECT v.title,v.mode,v.service_address,v.contact_phone,
+        v.contact_instructions,p.name specialist_name FROM services v
+        JOIN specialists p ON p.id=v.specialist_id WHERE v.id=?''', (slot['service_id'],)).fetchone()
     details = {key: service[key] for key in ('mode', *CONTACT_FIELDS)}
+    duration = slot['duration'] if mode != 'manual' else round((end - start).total_seconds() / 60)
     booking_id = connection.execute('''INSERT INTO bookings
-        (user_id,slot_id,quantity,address,address_source,note,status,created_at,total,service_details)
-        VALUES(?,?,?,?,?,?,'confirmed',?,?,?)''',
+        (user_id,slot_id,quantity,address,address_source,note,status,created_at,total,service_details,
+         service_title,specialist_name,service_duration,service_mode)
+        VALUES(?,?,?,?,?,?,'confirmed',?,?,?,?,?,?,?)''',
         (user_id, slot_id, qty, address, address_source, note, current_time.isoformat(timespec='seconds'),
-         slot['price'] * qty, json.dumps(details, ensure_ascii=False))).lastrowid
+         slot['price'] * qty, json.dumps(details, ensure_ascii=False), service['title'],
+         service['specialist_name'], duration, service['mode'])).lastrowid
     notify_booking(connection, booking_id, 'confirmed', current_time)
     return booking_id
