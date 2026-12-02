@@ -386,7 +386,7 @@ def initialize_database(connection, current_time, demo_mode):
     connection.execute('''CREATE UNIQUE INDEX IF NOT EXISTS booking_active_user_slot
         ON bookings(user_id,slot_id) WHERE status='confirmed' ''')
     migrate_booking_details(connection)
-    migrate_booking_terms(connection)
+    migrate_terms = migrate_booking_terms(connection)
     if 'reserved_start' not in {row['name'] for row in connection.execute('PRAGMA table_info(bookings)')}:
         connection.execute('ALTER TABLE bookings ADD COLUMN reserved_start TEXT')
     enforce_profile_and_review_constraints(connection)
@@ -401,7 +401,8 @@ def initialize_database(connection, current_time, demo_mode):
         seed_demo(connection, current_time)
     backfill_categories(connection)
     backfill_profile_groups(connection)
-    backfill_booking_terms(connection)
+    if migrate_terms:
+        backfill_booking_terms(connection)
 
 
 def seed_demo(connection, current_time):
@@ -505,7 +506,9 @@ def seed_demo(connection, current_time):
                          dict(service_id=service_ids[index], starts_at=start, capacity=1))
         booking_id = ensure(connection, f'history-booking:{index}', 'bookings', {'slot_id': slot_id, 'user_id': user_id},
             dict(user_id=user_id, slot_id=slot_id, quantity=1, address='Киров, ул. Московская, 10',
-                 note='Демонстрационная завершённая запись', status='completed', created_at=start, total=SERVICES[index-1][2]))
+                 note='Демонстрационная завершённая запись', status='completed', created_at=start, total=SERVICES[index-1][2],
+                 service_title=SERVICES[index-1][1], specialist_name=PEOPLE[specialist-1][0],
+                 service_duration=SERVICES[index-1][3], service_mode=SERVICES[index-1][4]))
         if specialist != 1:
             ensure(connection, f'history-review:{index}', 'reviews', {'booking_id': booking_id},
                 dict(user_id=user_id, specialist_id=specialist_ids[specialist], booking_id=booking_id, rating=5,

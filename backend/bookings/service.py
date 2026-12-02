@@ -27,7 +27,12 @@ def parse_start(value):
 
 def slot_interval(slot):
     start = parse_start(slot['starts_at'])
-    end = parse_start(slot['ends_at']) if slot['ends_at'] else start + timedelta(minutes=slot['duration'])
+    try:
+        end = parse_start(slot['ends_at']) if slot['ends_at'] else start + timedelta(minutes=slot['duration'])
+    except (TypeError, OverflowError):
+        raise BookingError('Некорректная длительность слота', 409) from None
+    if end <= start:
+        raise BookingError('Некорректная длительность слота', 409)
     return start, end
 
 
@@ -56,15 +61,18 @@ def check_manual_slot(connection, specialist_id, start, end):
         FROM slots s JOIN services v ON v.id=s.service_id
         WHERE v.specialist_id=? AND v.deleted=0 AND s.active=1 AND s.booking_mode='manual'""",
         (specialist_id,))
-    intervals = [(row['id'], *slot_interval(row)) for row in manual]
-    intervals.extend(_occupied_intervals(connection, specialist_id))
+    try:
+        intervals = [(row['id'], *slot_interval(row)) for row in manual]
+        intervals.extend(_occupied_intervals(connection, specialist_id))
+    except BookingError:
+        raise BookingError('В расписании специалиста обнаружена некорректная дата', 409) from None
     if not interval_is_free(intervals, start, end):
         raise BookingError('Этот интервал пересекается с другим слотом или записью', 409)
 
 
 def _daily_bookings(connection, specialist_id):
-    rows = connection.execute("""SELECT s.id,s.starts_at,s.ends_at,s.booking_mode,b.reserved_start,
-        COALESCE(b.service_duration,v.duration) duration,b.status
+    rows = connection.execute("""SELECT s.starts_at,s.ends_at,s.booking_mode,b.reserved_start,
+        COALESCE(b.service_duration,v.duration) duration
         FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id
         WHERE v.specialist_id=? AND b.status IN ('confirmed','completed')""", (specialist_id,))
     usage, fixed, unassigned = Counter(), set(), defaultdict(list)
@@ -118,7 +126,7 @@ def _scheduled_slots(connection, schedule, services, current_time, requested_day
             busy = fixed.copy()
             # Legacy day requests have a window but no internal allocation.
             # Fit them inside their original windows before accepting new ones.
-            if not all(reserve_first(busy, start, end, timedelta(minutes=duration)) is not None
+            if not all(duration > 0 and reserve_first(busy, start, end, timedelta(minutes=duration)) is not None
                        for end, start, duration in sorted(unassigned[day])):
                 continue
         slots = []

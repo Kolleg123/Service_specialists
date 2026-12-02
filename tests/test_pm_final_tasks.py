@@ -202,7 +202,11 @@ def test_recovery_trusts_only_configured_proxy_and_does_not_wait_for_smtp(tmp_pa
         release.wait(5)
 
     monkeypatch.setattr('backend.auth.password_recovery.send_recovery_email', blocked_mail)
-    app = setup(tmp_path, DEMO_MODE=True, TRUSTED_PROXY_IPS='127.0.0.1')
+    app = setup(tmp_path, DEMO_MODE=False, TRUSTED_PROXY_IPS='127.0.0.1')
+    browser = app.test_client()
+    email = 'registered@example.test'
+    assert post(browser, '/register', {'name': 'Проверка почты', 'username': 'registered',
+                                       'email': email, 'password': 'Testing123'}).status_code == 200
     browser = app.test_client()
     csrf = browser.get('/api/session').json['csrf']
 
@@ -212,7 +216,7 @@ def test_recovery_trusts_only_configured_proxy_and_does_not_wait_for_smtp(tmp_pa
                             environ_overrides={'REMOTE_ADDR': peer})
 
     try:
-        known = recovery('client@svobodno.demo', '192.0.2.10', '127.0.0.1')
+        known = recovery(email, '192.0.2.10', '127.0.0.1')
         assert known.status_code == 200 and started.wait(1)
         unknown = recovery('unknown@example.test', '192.0.2.99', '192.0.2.20')
         assert unknown.json == known.json

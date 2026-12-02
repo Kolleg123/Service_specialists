@@ -3,12 +3,15 @@
 
 def migrate_booking_terms(connection):
     columns = {row['name'] for row in connection.execute('PRAGMA table_info(bookings)')}
+    added = False
     for name, kind in (
         ('service_title', 'TEXT'), ('specialist_name', 'TEXT'),
         ('service_duration', 'INTEGER'), ('service_mode', 'TEXT'),
     ):
         if name not in columns:
             connection.execute(f'ALTER TABLE bookings ADD COLUMN {name} {kind}')
+            added = True
+    return added
 
 
 def backfill_booking_terms(connection):
