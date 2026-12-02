@@ -21,6 +21,7 @@ test('request an email link, reset the password and sign in again', async ({ pag
   await expect(page.locator('#logout')).toBeHidden();
   await page.locator('#account').click();
   await page.getByRole('button', { name: 'Забыли пароль?' }).click();
+  await expect(page.getByLabel('Электронная почта')).toHaveValue('');
   await page.getByLabel('Электронная почта').fill(email);
   await page.getByRole('button', { name: 'Отправить ссылку' }).click();
   await expect(page.getByRole('heading', { name: 'Проверьте почту' })).toBeVisible();

@@ -19,6 +19,17 @@ async function register(page, email) {
  await page.getByRole('button', {name:'Профиль', exact:true}).click();
 }
 
+test('password recovery opened from a profile prefills the account email', async ({page}) => {
+ const email = 'profile-recovery@example.test';
+ await register(page, email);
+ await page.getByRole('button', {name:'Изменить пароль', exact:true}).click();
+ await page.locator('#profile-forgot-password').click();
+ const emailInput = page.locator('#reset-request-form').getByLabel('Электронная почта');
+ await expect(emailInput).toHaveValue(email);
+ await emailInput.fill('another@example.test');
+ await expect(emailInput).toHaveValue('another@example.test');
+});
+
 test('client can cancel account deletion, then confirm and return to the catalog', async ({page}) => {
  const errors = [];
  page.on('pageerror', error => errors.push(error.message));

@@ -9,11 +9,14 @@ from tests.test_app import client, post
 
 
 @pytest.fixture
-def scenario(tmp_path, monkeypatch):
+def scenario(tmp_path, monkeypatch, request):
     clock = [datetime(2030, 5, 10, 9, 0)]
     monkeypatch.setattr(app_module, 'now', lambda: clock[0])
     app = app_module.create_app({'TESTING': True, 'DEMO_MODE': True, 'DEMO_DATABASE': str(tmp_path / 'lifecycle.sqlite'), 'SECRET_KEY': 'test'})
     customer, master = client(app), client(app, 'master')
+    if hasattr(request, 'param'):
+        with sqlite3.connect(app.config['DATABASE']) as con:
+            con.execute('UPDATE services SET duration=? WHERE id=1', (request.param,))
     slot = customer.get('/api/slots/1').json['slots'][0]
     booking = post(customer, '/bookings', {'slot_id': slot['id'], 'address': 'Киров, Ленина 10'})
     assert booking.status_code == 201
@@ -45,10 +48,9 @@ def test_completion_boundary_and_consistent_roles(scenario, seconds, phase, allo
     assert row(customer, ident)['status'] == ('completed' if allowed else 'confirmed')
 
 
+@pytest.mark.parametrize('scenario', [90], indirect=True)
 def test_duration_is_not_assumed_to_be_one_hour(scenario):
     app, clock, customer, master, ident, start = scenario
-    with sqlite3.connect(app.config['DATABASE']) as con:
-        con.execute('UPDATE services SET duration=90 WHERE id=1')
     clock[0] = start + timedelta(minutes=89, seconds=59)
     assert post(master, f'/bookings/{ident}/complete', {}).status_code == 409
     clock[0] += timedelta(seconds=1)
