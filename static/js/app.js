@@ -2,7 +2,9 @@ const $ = (s, p = document) => p.querySelector(s);
 const $$ = (s, p = document) => [...p.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money = n => new Intl.NumberFormat('ru-RU').format(n) + ' ₽';
-const date = s => new Date(s.length === 10 ? s + 'T12:00' : s).toLocaleDateString('ru-RU', {day:'numeric', month:'long'});
+// The API sends calendar dates in Kirov. Format that date without using the device's timezone.
+const date = s => new Date(s.slice(0, 10) + 'T12:00:00Z').toLocaleDateString('ru-RU',
+ {day:'numeric', month:'long', timeZone:'UTC'});
 const reviewCount = n => `${n} ${n % 100 >= 11 && n % 100 <= 14 ? 'отзывов' : n % 10 === 1 ? 'отзыв' : n % 10 >= 2 && n % 10 <= 4 ? 'отзыва' : 'отзывов'}`;
 const time = s => s.slice(11,16);
 const localNow = () => new Date().toLocaleString('sv-SE', {timeZone:'Europe/Kirov'}).replace(' ', 'T').slice(0,16);
