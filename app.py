@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, request, session, send_from_directory
+from flask import Flask, g, jsonify, request, session, send_from_directory
 from werkzeug.security import generate_password_hash, check_password_hash
 from backend.bookings.payments import Payments
 from backend.bookings.travel_address import AddressError, TravelAddresses
@@ -26,7 +26,7 @@ from backend.auth.runtime import allowed_account, configure, demo_email, env_fla
 from backend.database.idempotency import IdempotencyError, Operation
 
 from backend.audit import audit
-from backend.notifications_delivery import deliver_pending
+from backend.notifications_delivery import TestNotificationAdapter, deliver_pending
 from backend.bookings.reminders import schedule_reminders
 from backend.backup import backup_database, restore_database, check_database
 from backend.auth.profile import (AVATAR_NAME, IMAGE_TYPES, ProfileError, account, remove_unused_avatars,
@@ -99,13 +99,16 @@ def create_app(test_config=None):
         session.clear()
         session.update(uid=user_id, version=version, sid=secrets.token_hex(24), csrf=secrets.token_hex(24))
 
-    def operation(connection, user, name):
-        connection.execute('BEGIN IMMEDIATE')
+    def require_current_role(connection, user):
         current_user = session_user(connection)
         if not current_user:
             raise IdempotencyError('Войдите в личный кабинет', 401)
         if (current_user['role'], current_user['specialist_id']) != (user['role'], user['specialist_id']):
             raise IdempotencyError('Права доступа изменились. Обновите страницу.', 403)
+
+    def operation(connection, user, name):
+        connection.execute('BEGIN IMMEDIATE')
+        require_current_role(connection, user)
         return Operation(connection, user['id'], name, request.headers.get('Idempotency-Key'), request.get_json())
 
     def fail(message, status=400):
@@ -121,6 +124,7 @@ def create_app(test_config=None):
                     return fail('Войдите в личный кабинет', 401)
                 if roles and user['role'] not in roles:
                     return fail('Недостаточно прав', 403)
+                g.authenticated_api = True
                 return fn(user, *args, **kwargs)
             return wrapped
         return deco
@@ -162,7 +166,9 @@ def create_app(test_config=None):
                 return fail('Список содержит некорректный идентификатор', 400)
 
     @app.after_request
-    def password_recovery_headers(response):
+    def response_headers(response):
+        if g.get('authenticated_api'):
+            response.headers['Cache-Control'] = 'no-store'
         if request.path == '/reset-password':
             response.headers['Cache-Control'] = 'no-store'
             response.headers['Referrer-Policy'] = 'no-referrer'
@@ -272,6 +278,8 @@ def create_app(test_config=None):
         current_time = now()
         cutoff = (current_time - timedelta(minutes=app.config['PASSWORD_RESET_WINDOW_MINUTES'])).isoformat()
         response = jsonify(message='Если адрес зарегистрирован, инструкция будет отправлена на почту')
+        if demo_mode and not (app.testing and app.config.get('MAIL_SENDER')):
+            return response
         with db() as c:
             c.execute('DELETE FROM password_reset_requests WHERE created_at < ?', (cutoff,))
             limits = (
@@ -415,13 +423,14 @@ def create_app(test_config=None):
             return fail('Файл не найден', 404)
         with db() as c:
             url = f'/uploads/{name}'
-            public = c.execute('SELECT 1 FROM users WHERE avatar=? UNION ALL SELECT 1 FROM specialists WHERE photo=?',
-                               (url, url)).fetchone()
+            public = c.execute('SELECT 1 FROM specialists WHERE photo=? AND deleted=0', (url,)).fetchone()
             if not public:
                 viewer = session_user(c)
                 submission = c.execute('SELECT user_id FROM specialist_photos WHERE url=?', (url,)).fetchone()
-                if not submission or not viewer or not (viewer['role'] == 'admin' or
-                        viewer['role'] == 'master' and viewer['id'] == submission['user_id']):
+                owns_avatar = viewer and viewer['avatar'] == url
+                can_review = viewer and submission and (viewer['role'] == 'admin' or
+                             viewer['role'] == 'master' and viewer['id'] == submission['user_id'])
+                if not (owns_avatar or can_review):
                     return fail('Файл не найден', 404)
         response = send_from_directory(uploads, name, mimetype=IMAGE_TYPES[Path(name).suffix][1])
         response.headers['X-Content-Type-Options'] = 'nosniff'
@@ -698,7 +707,7 @@ def create_app(test_config=None):
     @auth('admin')
     def deliver_notifications(user):
         with db() as c:
-            result = deliver_pending(c, now())
+            result = deliver_pending(c, now(), delivery=TestNotificationAdapter(sink='') if demo_mode else None)
         return jsonify(result=result)
 
     @app.post('/api/admin/reminders/run')
@@ -812,6 +821,8 @@ def create_app(test_config=None):
     def apply_booking_transition(user, ident, action):
         try:
             with db() as c:
+                c.execute('BEGIN IMMEDIATE')
+                require_current_role(c, user)
                 reason = cancellation_reason(request.get_json()) if action == 'cancel' and user['role'] == 'master' else None
                 transition_booking(c, user, ident, action, now, reason)
         except BookingError as error:
@@ -850,6 +861,7 @@ def create_app(test_config=None):
             reason = cancellation_reason(data)
             with db() as c:
                 c.execute('BEGIN IMMEDIATE')
+                require_current_role(c, user)
                 current_time = now()
                 ids = upcoming_master_bookings(c, user, current_time)
                 if expected_ids != ids:
@@ -869,8 +881,7 @@ def create_app(test_config=None):
             return fail('Оцените от 1 до 5 и напишите отзыв от 5 до 1500 символов')
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
-            if not account(c, user['id']):
-                return fail('Войдите в личный кабинет', 401)
+            require_current_role(c, user)
             b = c.execute('SELECT b.*,v.specialist_id,s.starts_at,s.ends_at slot_ends_at,COALESCE(b.service_duration,v.duration) duration FROM bookings b JOIN slots s ON s.id=b.slot_id JOIN services v ON v.id=s.service_id WHERE b.id=? AND b.user_id=? AND b.status="completed"', (d.get('booking_id'), user['id'])).fetchone()
             if not b:
                 return fail('Отзыв доступен после завершённой встречи', 403)
@@ -950,9 +961,7 @@ def create_app(test_config=None):
                 c.execute('BEGIN IMMEDIATE')
                 if not c.execute('SELECT 1 FROM specialists WHERE id=? AND deleted=0', (user['specialist_id'],)).fetchone():
                     return fail('Профиль специалиста не найден', 404)
-                current_user = session_user(c)
-                if not current_user or current_user['role'] != 'master' or current_user['specialist_id'] != user['specialist_id']:
-                    return fail('Недостаточно прав', 403)
+                require_current_role(c, user)
                 save_schedule(c, user['specialist_id'], request.get_json())
                 schedule = schedule_for(c, user['specialist_id'])
         except ValueError as error:
@@ -1036,6 +1045,7 @@ def create_app(test_config=None):
     def close_slot(user, ident):
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
+            require_current_role(c, user)
             slot = c.execute('SELECT s.id FROM slots s JOIN services v ON v.id=s.service_id WHERE s.id=? AND v.specialist_id=? AND s.booking_mode="manual"', (ident, user['specialist_id'])).fetchone()
             if not slot:
                 return fail('Слот не найден', 404)

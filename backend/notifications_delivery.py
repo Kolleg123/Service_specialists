@@ -14,7 +14,7 @@ class DeliveryError(Exception):
 
 class TestNotificationAdapter:
     def __init__(self, sink=None):
-        self.sink = sink or os.environ.get('TEST_NOTIFICATION_SINK', '')
+        self.sink = os.environ.get('TEST_NOTIFICATION_SINK', '') if sink is None else sink
 
     def send(self, payload):
         if self.sink:
@@ -64,15 +64,16 @@ def enqueue(connection, event_key, recipient_id, event, message, created_at, boo
     )
 
 
-def deliver_pending(connection, current_time, limit=50):
+def deliver_pending(connection, current_time, limit=50, *, delivery=None):
     rows = connection.execute(
         """SELECT * FROM outgoing_notifications
            WHERE status IN ('pending','retry') AND (next_attempt_at IS NULL OR julianday(next_attempt_at)<=julianday(?))
            ORDER BY id LIMIT ?""", (current_time.isoformat(), limit)).fetchall()
+    delivery = delivery if delivery is not None else adapter()
     sent = failed = 0
     for row in rows:
         try:
-            adapter().send(json.loads(row[5]))
+            delivery.send(json.loads(row[5]))
             connection.execute(
                 """UPDATE outgoing_notifications
                    SET status='delivered',delivered_at=?,last_error=NULL WHERE id=?""",
