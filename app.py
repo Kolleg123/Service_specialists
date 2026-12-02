@@ -12,6 +12,7 @@ from functools import wraps
 from contextlib import contextmanager
 from zoneinfo import ZoneInfo
 
+import click
 from dotenv import load_dotenv
 from flask import Flask, g, jsonify, request, session, send_from_directory
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -703,12 +704,22 @@ def create_app(test_config=None):
                 LEFT JOIN users u ON u.id=a.actor_id ORDER BY a.id DESC LIMIT ?""", (limit,)).fetchall()
         return jsonify(entries=[dict(row) for row in rows])
 
+    def process_notifications():
+        with db() as c:
+            return deliver_pending(c, now(), delivery=TestNotificationAdapter(sink='') if demo_mode else None)
+
+    @app.cli.command('process-notifications')
+    def process_notification_queue():
+        """Queue upcoming reminders and deliver due notifications once."""
+        with db() as c:
+            created = schedule_reminders(c, now())
+        result = process_notifications()
+        click.echo(json.dumps({'reminders_created': created, **result}))
+
     @app.post('/api/admin/notifications/deliver')
     @auth('admin')
     def deliver_notifications(user):
-        with db() as c:
-            result = deliver_pending(c, now(), delivery=TestNotificationAdapter(sink='') if demo_mode else None)
-        return jsonify(result=result)
+        return jsonify(result=process_notifications())
 
     @app.post('/api/admin/reminders/run')
     @auth('admin')

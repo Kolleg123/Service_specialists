@@ -2,6 +2,7 @@
 import json
 import os
 import urllib.request
+from contextlib import nullcontext
 from datetime import timedelta
 
 
@@ -65,30 +66,51 @@ def enqueue(connection, event_key, recipient_id, event, message, created_at, boo
 
 
 def deliver_pending(connection, current_time, limit=50, *, delivery=None):
-    rows = connection.execute(
-        """SELECT * FROM outgoing_notifications
-           WHERE status IN ('pending','retry') AND (next_attempt_at IS NULL OR julianday(next_attempt_at)<=julianday(?))
-           ORDER BY id LIMIT ?""", (current_time.isoformat(), limit)).fetchall()
+    timestamp = current_time.isoformat()
+    due = "status IN ('pending','retry') AND (next_attempt_at IS NULL OR julianday(next_attempt_at)<=julianday(?))"
+    ids = connection.execute(
+        f"SELECT id FROM outgoing_notifications WHERE {due} ORDER BY id LIMIT ?", (timestamp, limit)
+    ).fetchall()
     delivery = delivery if delivery is not None else adapter()
+    owns_transaction = not connection.in_transaction
     sent = failed = 0
-    for row in rows:
-        try:
-            delivery.send(json.loads(row[5]))
-            connection.execute(
-                """UPDATE outgoing_notifications
-                   SET status='delivered',delivered_at=?,last_error=NULL WHERE id=?""",
-                (current_time.isoformat(), row[0]))
-            sent += 1
-        except Exception as error:
-            attempts = row[7] + 1
-            status = 'failed' if attempts >= MAX_ATTEMPTS else 'retry'
-            delay = min(60 * (2 ** max(attempts - 1, 0)), 3600)
-            next_time = (current_time + timedelta(seconds=delay)).isoformat(timespec='seconds')
-            connection.execute(
-                """UPDATE outgoing_notifications
-                   SET status=?,attempts=?,next_attempt_at=?,last_error=? WHERE id=?""",
-                (status, attempts, next_time, str(error)[:500], row[0]))
-            failed += 1
+    for (ident,) in ids:
+        with (connection if owns_transaction else nullcontext()):
+            # Recheck under the write lock so another worker cannot send the
+            # same row or cancel its booking while a reminder is being sent.
+            if owns_transaction:
+                connection.execute('BEGIN IMMEDIATE')
+            row = connection.execute(f"""SELECT payload,attempts,
+                (event GLOB 'reminder_*' AND NOT EXISTS (
+                    SELECT 1 FROM bookings b JOIN slots s ON s.id=b.slot_id
+                    WHERE b.id=outgoing_notifications.booking_id AND b.status='confirmed'
+                        AND julianday(s.starts_at)>julianday(?)
+                )) expired
+                FROM outgoing_notifications WHERE id=? AND {due}""",
+                (timestamp, ident, timestamp)).fetchone()
+            if row is None:
+                continue
+            payload, previous_attempts, expired = row
+            if expired:
+                connection.execute("""UPDATE outgoing_notifications
+                    SET status='failed',next_attempt_at=NULL,last_error='Reminder expired' WHERE id=?""", (ident,))
+                failed += 1
+                continue
+            try:
+                delivery.send(json.loads(payload))
+            except Exception as error:
+                attempts = previous_attempts + 1
+                status = 'failed' if attempts >= MAX_ATTEMPTS else 'retry'
+                delay = min(60 * (2 ** max(attempts - 1, 0)), 3600)
+                next_time = (current_time + timedelta(seconds=delay)).isoformat(timespec='seconds')
+                connection.execute("""UPDATE outgoing_notifications
+                    SET status=?,attempts=?,next_attempt_at=?,last_error=? WHERE id=?""",
+                    (status, attempts, next_time, str(error)[:500], ident))
+                failed += 1
+            else:
+                connection.execute("""UPDATE outgoing_notifications
+                    SET status='delivered',delivered_at=?,last_error=NULL WHERE id=?""", (timestamp, ident))
+                sent += 1
     return {'sent': sent, 'failed': failed, 'processed': sent + failed}
 
 

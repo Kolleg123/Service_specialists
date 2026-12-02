@@ -181,6 +181,7 @@ test('recovers the booking when the server response is lost', async ({page}) => 
   });
   await page.getByRole('button', {name:'Подтвердить запись'}).click();
   await expect(page.getByLabel('Адрес выезда')).toHaveValue('Киров, Ленина 10');
+  await expect(page.locator('#booking-notice')).toContainText('Ответ не получен или результат пока не подтверждён');
   await page.getByRole('button', {name:'Проверить запись'}).click();
   await expect(page.locator('#booking-list [data-booking-id]')).toHaveCount(1);
   await expect(page.locator(`[data-booking-id="${bookedId}"]`)).toHaveCount(1);
