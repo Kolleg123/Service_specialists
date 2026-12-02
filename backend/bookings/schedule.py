@@ -72,3 +72,26 @@ def schedule_windows(schedule, date, duration):
         while start + length <= stop:
             yield start, start + length
             start += length
+
+
+def free_gaps(start, end, busy):
+    """Return the usable parts of the window, allowing adjacent meetings."""
+    for busy_start, busy_end in busy:
+        if busy_end <= start:
+            continue
+        if busy_start >= end:
+            break
+        if start < busy_start:
+            yield start, busy_start
+        start = busy_end
+    if start < end:
+        yield start, end
+
+
+def reserve_first(busy, start, end, length):
+    for gap_start, gap_end in free_gaps(start, end, busy):
+        if gap_start + length <= gap_end:
+            busy.append((gap_start, gap_start + length))
+            busy.sort()
+            return gap_start
+    return None

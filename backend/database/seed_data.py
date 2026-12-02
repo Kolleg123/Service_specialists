@@ -387,6 +387,8 @@ def initialize_database(connection, current_time, demo_mode):
         ON bookings(user_id,slot_id) WHERE status='confirmed' ''')
     migrate_booking_details(connection)
     migrate_booking_terms(connection)
+    if 'reserved_start' not in {row['name'] for row in connection.execute('PRAGMA table_info(bookings)')}:
+        connection.execute('ALTER TABLE bookings ADD COLUMN reserved_start TEXT')
     enforce_profile_and_review_constraints(connection)
     migrate_service_phones(connection)
     initialize_support(connection)

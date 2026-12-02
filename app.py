@@ -18,7 +18,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from backend.bookings.payments import Payments
 from backend.bookings.travel_address import AddressError, TravelAddresses
 from backend.bookings.schedule import save_schedule, schedule_for
-from backend.bookings.service import BookingError, available_slots, create_booking
+from backend.bookings.service import BookingError, available_slots, check_manual_slot, create_booking
 from backend.bookings.lifecycle import (CUSTOMER_ROLES, booking_interval, booking_policy, cancellation_reason,
                                store_transition, transition_booking, upcoming_master_bookings)
 from backend.auth.password_recovery import RecoveryDelivery
@@ -101,8 +101,11 @@ def create_app(test_config=None):
 
     def operation(connection, user, name):
         connection.execute('BEGIN IMMEDIATE')
-        if not session_user(connection):
+        current_user = session_user(connection)
+        if not current_user:
             raise IdempotencyError('Войдите в личный кабинет', 401)
+        if (current_user['role'], current_user['specialist_id']) != (user['role'], user['specialist_id']):
+            raise IdempotencyError('Права доступа изменились. Обновите страницу.', 403)
         return Operation(connection, user['id'], name, request.headers.get('Idempotency-Key'), request.get_json())
 
     def fail(message, status=400):
@@ -947,6 +950,9 @@ def create_app(test_config=None):
                 c.execute('BEGIN IMMEDIATE')
                 if not c.execute('SELECT 1 FROM specialists WHERE id=? AND deleted=0', (user['specialist_id'],)).fetchone():
                     return fail('Профиль специалиста не найден', 404)
+                current_user = session_user(c)
+                if not current_user or current_user['role'] != 'master' or current_user['specialist_id'] != user['specialist_id']:
+                    return fail('Недостаточно прав', 403)
                 save_schedule(c, user['specialist_id'], request.get_json())
                 schedule = schedule_for(c, user['specialist_id'])
         except ValueError as error:
@@ -1015,17 +1021,13 @@ def create_app(test_config=None):
             if service['mode'] != 'Группа' and cap != 1:
                 return fail('Несколько мест доступны только для групповой услуги')
             end = starts + timedelta(minutes=service['duration'])
-            existing = c.execute('SELECT s.starts_at,v.duration FROM slots s JOIN services v ON v.id=s.service_id WHERE v.specialist_id=? AND s.active=1 AND s.booking_mode="manual"', (user['specialist_id'],)).fetchall()
             try:
-                occupied = [(datetime.fromisoformat(r['starts_at']), r['duration']) for r in existing]
-                if any(start.tzinfo is not None for start, _ in occupied):
-                    raise ValueError
-            except (ValueError, TypeError):
-                return fail('В расписании специалиста обнаружена некорректная дата', 409)
-            if any(starts < start + timedelta(minutes=duration) and end > start for start, duration in occupied):
-                return fail('Этот интервал пересекается с другим слотом', 409)
-            ident = c.execute('INSERT INTO slots(service_id,starts_at,capacity) VALUES(?,?,?)',
-                              (service['id'], starts.isoformat(timespec='minutes'), cap)).lastrowid
+                check_manual_slot(c, user['specialist_id'], starts, end)
+            except BookingError as error:
+                return fail(str(error), error.status)
+            ident = c.execute('INSERT INTO slots(service_id,starts_at,ends_at,capacity) VALUES(?,?,?,?)',
+                              (service['id'], starts.isoformat(timespec='minutes'),
+                               end.isoformat(timespec='minutes'), cap)).lastrowid
             result = op.save(dict(ok=True, id=ident))
         return jsonify(result), 201
 
