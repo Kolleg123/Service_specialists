@@ -88,6 +88,7 @@ test('booking, cancellation, review, moderation, schedule and consultation', asy
   await page.getByRole('button', { name: 'Мои услуги' }).click();
   await page.getByLabel('Название', { exact: true }).fill('Проверка сантехнического оборудования');
   await page.getByLabel('Стоимость, ₽').fill('1700');
+  await page.getByRole('checkbox', {name:'Указать другой номер для этой услуги'}).check();
   await page.getByLabel('Контактный телефон').fill('+78332250000');
   await page.locator('select[name=category_id]').selectOption('plumbing');
   await page.getByRole('button', { name: 'Добавить услугу' }).click();
@@ -96,7 +97,8 @@ test('booking, cancellation, review, moderation, schedule and consultation', asy
   const future = new Date(Date.now() + 25 * 86400000).toISOString().slice(0, 10) + 'T10:00';
   await page.getByLabel('Дата и время').fill(future);
   await page.getByRole('button', { name: 'Добавить слот' }).click();
-  await expect(page.locator('.schedule-row')).toHaveCount(29);
+  await expect(page.locator(`[data-schedule-date="${future.slice(0, 10)}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.schedule-row')).toHaveCount(1);
   await logout(page);
   await page.getByRole('button', { name: 'Открыть онлайн-консультацию' }).click();
   await page.getByRole('textbox', { name: 'Ваш вопрос' }).fill('протекает кран');
@@ -116,6 +118,7 @@ test('mobile catalog, filtering, loaded stock photos and no overflow', async ({ 
     await expect(img).toHaveJSProperty('complete', true);
     expect(await img.evaluate(i => i.naturalWidth)).toBeGreaterThan(0);
   }
+  await page.getByRole('button', {name:'Фильтры', exact:true}).click();
   await page.locator('#direction-filter').selectOption('education');
   await expect(page.locator('.specialist-card')).toHaveCount(1);
   await expect(page.locator('.specialist-card')).toContainText('Анна Лебедева');

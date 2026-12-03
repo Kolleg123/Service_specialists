@@ -39,6 +39,7 @@ test('support suggestion, live catalog changes, moderation and confirmed transfe
   const form = master.locator('#service-form');
   await form.getByLabel('Название').fill('Настройка домашней автоматики');
   await form.getByLabel('Стоимость').fill('800');
+  await form.getByRole('checkbox', {name:'Указать другой номер для этой услуги'}).check();
   await form.getByLabel('Контактный телефон').fill('+78332250000');
   await form.getByRole('button', {name: 'Не нашли нужную категорию?'}).click();
   const dialog = master.locator('#support-dialog');

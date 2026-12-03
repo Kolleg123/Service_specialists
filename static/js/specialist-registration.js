@@ -147,11 +147,15 @@ function renderProfessionalProfile(root, {profile, categories}) {
    <label class="field">Категория<select name="category" required>
     <option value="">Выберите категорию</option>${categoryOptions(categories)}</select></label>
    <label class="field">Опыт работы, полных лет<input name="experience" type="number" min="0" max="80" required value="${esc(profile.experience)}"></label>
+   <label class="field">Контактный телефон
+    <input name="booking_phone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="+7 (___) ___-__-__" value="${esc(profile.booking_phone)}">
+    <small class="muted">Используется для услуг без отдельного номера. Клиент увидит его после записи.</small></label>
    <section class="professional-preview" aria-label="Предпросмотр профиля"><h3>Предпросмотр</h3><div></div></section>
    <button type="submit" class="button">Сохранить профиль</button>
    <p id="professional-profile-status" role="status" class="muted"></p><p class="form-error" role="alert"></p>
   </form>`;
  const form = $('#professional-profile-form', root);
+ bindServicePhone(form.elements.booking_phone);
  form.elements.category.value = profile.category_group_id || '';
  const render = () => {
   const values = Object.fromEntries(new FormData(form));

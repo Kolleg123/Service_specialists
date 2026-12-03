@@ -16,6 +16,7 @@ let dashboardStatusFilter = 'all';
 let dashboardRefreshTimer;
 let dashboardRequest = 0;
 let catalogRequest = 0;
+let catalogFiltersOpen = false;
 const chatLauncher = $('#chat-launch');
 async function api(path, data, method = data === undefined ? 'GET' : 'POST', extraHeaders = {}) {
   const multipart = data instanceof FormData;
@@ -191,15 +192,26 @@ function endSession({csrf}) {
 async function refreshCatalog() {const data = await api('/catalog'); state.specialists = data.specialists; state.categories = data.categories;}
 function card({specialist: s, service, price, category}) {
  const profileAttributes = `data-profile="${s.id}" data-preferred-service="${service.id}"`;
- return `<article class="specialist-card"><button class="photo-button" ${profileAttributes} aria-label="Профиль: ${esc(s.name)}"><img src="${esc(s.photo)}" alt="Фото специалиста ${esc(s.name)}" loading="lazy">${category ? `<span class="photo-label">${esc(category)}</span>` : ''}<span class="photo-arrow">↗</span></button><div class="card-body"><div class="rating">★ <b>${s.rating ?? 'Новый'}</b><span>${s.reviews.length ? reviewCount(s.reviews.length) : 'Пока без отзывов'}</span></div><button class="name-link" ${profileAttributes}>${esc(s.name)}</button><p class="profession">${esc(s.profession)} <span>· ${s.experience} лет опыта</span></p><p class="location">⌖ ${esc(s.location)}</p><div class="tags">${s.skills.split(',').slice(0,2).map(x => `<span>${esc(x)}</span>`).join('')}</div><div class="card-bottom"><div><small>Стоимость услуг</small><strong>от ${money(price)}</strong></div><button class="button pale" ${profileAttributes}>Выбрать время <span>↗</span></button></div></div></article>`;
+ return `<article class="specialist-card"><button class="photo-button" ${profileAttributes} aria-label="Профиль: ${esc(s.name)}"><img src="${esc(s.photo)}" alt="Фото специалиста ${esc(s.name)}" loading="lazy">${category ? `<span class="photo-label">${esc(category)}</span>` : ''}</button><div class="card-body"><div class="rating">★ <b>${s.rating ?? 'Новый'}</b><span>${s.reviews.length ? reviewCount(s.reviews.length) : 'Пока без отзывов'}</span></div><button class="name-link" ${profileAttributes}>${esc(s.name)}</button><p class="profession">${esc(s.profession)} <span>· ${s.experience} лет опыта</span></p><p class="location">⌖ ${esc(s.location)}</p><div class="tags">${s.skills.split(',').slice(0,2).map(x => `<span>${esc(x)}</span>`).join('')}</div><div class="card-bottom"><div><small>Стоимость услуг</small><strong>от ${money(price)}</strong></div><button class="button pale" ${profileAttributes}>Выбрать время <span>↗</span></button></div></div></article>`;
 }
 function catalog() {
  $('#app').innerHTML = `<section class="hero"><div class="hero-text"><h1>Нужный человек.<br><em>В удобное время.</em></h1><p>От ремонта крана до нового увлечения — найдите своего<br class="desktop"> специалиста и запишитесь без лишних звонков.</p><form id="search-form" class="search-box"><span>⌕</span><input id="search-input" placeholder="Какая помощь вам нужна?" aria-label="Поиск специалистов" value="${esc(state.query)}"><button class="button">Найти <span>↗</span></button></form><div class="popular">Например: <button data-query="Сантехник">сантехник</button><button data-query="Стрижка">стрижка</button><button data-query="Английский">английский</button></div><a class="text-button hero-catalog-link" href="#catalog-section">Перейти к каталогу ↓</a></div><div class="hero-art"><img src="/static/photos/hero.jpg" alt="Стилист работает над причёской клиента в салоне"></div></section>
- <section class="catalog-section" id="catalog-section"><div class="section-title"><div><span class="eyebrow">НАЙДИТЕ СВОЕГО</span><h2>Специалисты, которым по пути с вами</h2></div><span class="catalog-count"></span></div><div class="filter-bar"><div class="filters"><label><span>Направление</span><select id="direction-filter"></select></label><label><span>Категория</span><select id="category-filter"></select></label><label><span>Формат</span><select id="mode-filter"><option value="">Любой формат</option>${['Выезд','У специалиста','Онлайн','Группа'].map(m=>`<option ${state.mode===m?'selected':''}>${m}</option>`).join('')}</select></label><label><span>Цена до</span><select id="price-filter"><option value="">Любая цена</option>${[1500,2500,5000].map(n=>`<option value="${n}" ${state.maxPrice==n?'selected':''}>${money(n)}</option>`).join('')}</select></label><button id="reset-filter" class="text-button">Сбросить</button></div><label class="sort-label">Сначала <select id="sort-filter"><option value="recommended">рекомендуемые</option><option value="price">недорогие</option><option value="rating">с высоким рейтингом</option><option value="experience">опытные</option></select></label></div><div id="cards" class="card-grid"></div></section>
+ <section class="catalog-section" id="catalog-section"><div class="section-title"><div><span class="eyebrow">НАЙДИТЕ СВОЕГО</span><h2>Специалисты, которым по пути с вами</h2></div><div class="catalog-controls"><span class="catalog-count" role="status"></span><button type="button" class="button outline filter-toggle" aria-controls="catalog-filters" aria-expanded="${catalogFiltersOpen}">Фильтры</button></div></div><div class="filter-bar" id="catalog-filters"><div class="filters"><label><span>Направление</span><select id="direction-filter"></select></label><label><span>Категория</span><select id="category-filter"></select></label><label><span>Формат</span><select id="mode-filter"><option value="">Любой формат</option>${['Выезд','У специалиста','Онлайн','Группа'].map(m=>`<option ${state.mode===m?'selected':''}>${m}</option>`).join('')}</select></label><label><span>Цена до</span><select id="price-filter"><option value="">Любая цена</option>${[1500,2500,5000].map(n=>`<option value="${n}" ${state.maxPrice==n?'selected':''}>${money(n)}</option>`).join('')}</select></label><button id="reset-filter" class="text-button">Сбросить</button></div><label class="sort-label">Сначала <select id="sort-filter"><option value="recommended">рекомендуемые</option><option value="price">недорогие</option><option value="rating">с высоким рейтингом</option><option value="experience">опытные</option></select></label></div><div id="cards" class="card-grid"></div></section>
  <section class="help-banner"><div class="help-symbol">✧</div><div><h2>Не знаете, кого выбрать?</h2><p>Опишите задачу — наш помощник подскажет, к кому обратиться.</p></div><button class="button light" id="banner-chat">Спросить помощника ↗</button></section>
  <section class="how" id="how-section"><div><span class="eyebrow">ВСЁ ПРОСТО</span><h2>От задачи до встречи —<br>три шага</h2></div>${[['01','Найдите специалиста','Выберите категорию, сравните услуги и прочитайте отзывы.'],['02','Выберите время','Только доступные слоты. Дата, время и стоимость — сразу перед вами.'],['03','Занимайтесь своим','Ваша запись в личном кабинете. Планы изменились? Её можно отменить.']].map(([n,t,p])=>`<article><span>${n}</span><h3>${t}</h3><p>${p}</p></article>`).join('')}</section>`;
  $('#sort-filter').value = state.sort;
- $('#search-form').onsubmit = async e => {e.preventDefault(); state.query = $('#search-input').value.trim(); drawCards(); if (['client','master'].includes(state.user?.role) && state.query) {try {await api('/searches',{query:state.query});} catch(e){toast(e.message, 'error');}} $('#catalog-section').scrollIntoView({behavior:'smooth'});};
+ const filters = $('.filter-toggle');
+ filters.onclick = () => {
+  catalogFiltersOpen = !catalogFiltersOpen;
+  filters.setAttribute('aria-expanded', String(catalogFiltersOpen));
+ };
+ chatLauncher.hidden = false;
+ $('#search-form').onsubmit = e => {
+  e.preventDefault();
+  state.query = $('#search-input').value.trim();
+  drawCards();
+  $('#catalog-section').scrollIntoView({behavior:'smooth'});
+ };
  $$('[data-query]').forEach(b=>b.onclick=()=>{$('#search-input').value=b.dataset.query; $('#search-form').requestSubmit();});
  bindCatalogCategories();
  $('#mode-filter').onchange=e=>{state.mode=e.target.value;drawCards();};
@@ -265,7 +277,7 @@ function resetPasswordPage() {
  form.onsubmit=async e=>{e.preventDefault();const button=$('button',form);button.disabled=true;try{const values=Object.fromEntries(new FormData(form));const result=await api('/password-reset/confirm',{token,...values});state.user=null;state.csrf=result.csrf;updateAccount();history.replaceState(null,'','/');void route();modal('<h2>Пароль изменён</h2><p class="muted">Теперь войдите с новым паролем.</p><button id="reset-login" class="button full">Войти</button>');$('#reset-login').onclick=()=>login();}catch(err){$('.form-error',form).textContent=err.message;}finally{button.disabled=false;}};
 }
 function login(after=null,register=false) {
- modal(`<span class="eyebrow">ВАШЕ ВРЕМЯ — В ВАШИХ РУКАХ</span><h2>${register?'Создать аккаунт':'Рады видеть вас'}</h2><p class="muted">${register?'Сохраните свои записи, отзывы и историю поиска.':'Войдите, чтобы управлять записями и расписанием.'}</p><form id="login-form">${register?'<label class="field">Ваше имя<input name="name" required minlength="2" maxlength="80" autocomplete="name"></label><label class="field">Логин<input name="username" required minlength="3" maxlength="30" pattern="[A-Za-z0-9_.\\-]+" autocomplete="username" aria-describedby="username-hint"></label><small id="username-hint" class="muted">3–30 символов: латинские буквы, цифры, точка, дефис или подчёркивание. После регистрации логин нельзя изменить.</small><label class="field">Электронная почта<input name="email" type="email" autocomplete="email" required maxlength="120"></label>':''}${!register?'<label class="field">Логин или почта<input name="identifier" type="text" autocomplete="username" maxlength="120" required></label>':''}<label class="field">Пароль<input name="password" type="password" autocomplete="${register?'new-password':'current-password'}" minlength="8" maxlength="128" required></label><p class="form-error" role="alert"></p><button class="button full">${register?'Зарегистрироваться':'Войти'} →</button></form>${!register?'<button id="forgot-password" class="text-button auth-switch">Забыли пароль?</button>':''}<button type="button" id="auth-switch" class="text-button auth-switch">${register?'Уже есть аккаунт? Войти':'Нет аккаунта? Зарегистрироваться'}</button>${!register && state.demoMode?`<div class="demo-access"><span class="eyebrow">ПОПРОБУЙТЕ ДЕМО</span><p>Вымышленные данные, настоящие сценарии</p><div>${[['client','Клиент'],['master','Мастер'],['teacher','Преподаватель'],['admin','Администратор']].map(([k,v])=>`<button data-demo="${k}" class="button outline">${v}</button>`).join('')}</div><small>Общие демо-аккаунты. Не вводите личные данные.</small></div>`:''}`);
+ modal(`<span class="eyebrow">ВАШЕ ВРЕМЯ — В ВАШИХ РУКАХ</span><h2>${register?'Создать аккаунт':'Рады видеть вас'}</h2><p class="muted">${register?'Сохраните свои записи и отзывы.':'Войдите, чтобы управлять записями и расписанием.'}</p><form id="login-form">${register?'<label class="field">Ваше имя<input name="name" required minlength="2" maxlength="80" autocomplete="name"></label><label class="field">Логин<input name="username" required minlength="3" maxlength="30" pattern="[A-Za-z0-9_.\\-]+" autocomplete="username" aria-describedby="username-hint"></label><small id="username-hint" class="muted">3–30 символов: латинские буквы, цифры, точка, дефис или подчёркивание. После регистрации логин нельзя изменить.</small><label class="field">Электронная почта<input name="email" type="email" autocomplete="email" required maxlength="120"></label>':''}${!register?'<label class="field">Логин или почта<input name="identifier" type="text" autocomplete="username" maxlength="120" required></label>':''}<label class="field">Пароль<input name="password" type="password" autocomplete="${register?'new-password':'current-password'}" minlength="8" maxlength="128" required></label><p class="form-error" role="alert"></p><button class="button full">${register?'Зарегистрироваться':'Войти'} →</button></form>${!register?'<button id="forgot-password" class="text-button auth-switch">Забыли пароль?</button>':''}<button type="button" id="auth-switch" class="text-button auth-switch">${register?'Уже есть аккаунт? Войти':'Нет аккаунта? Зарегистрироваться'}</button>${!register && state.demoMode?`<div class="demo-access"><span class="eyebrow">ПОПРОБУЙТЕ ДЕМО</span><p>Вымышленные данные, настоящие сценарии</p><div>${[['client','Клиент'],['master','Мастер'],['teacher','Преподаватель'],['admin','Администратор']].map(([k,v])=>`<button data-demo="${k}" class="button outline">${v}</button>`).join('')}</div><small>Общие демо-аккаунты. Не вводите личные данные.</small></div>`:''}`);
  const form=$('#login-form');
  async function submit(data){const button=$('button',form);button.disabled=true;try{const res=await api(register?'/register':'/login',data);state.user=res.user;state.csrf=res.csrf;updateAccount();closeModal(); if(after)await after();else{location.hash='dashboard';await dashboard();}}catch(e){$('.form-error',form).textContent=e.message;}finally{button.disabled=false;}}
  form.onsubmit=e=>{e.preventDefault();submit(Object.fromEntries(new FormData(form)));};
@@ -558,7 +570,7 @@ async function renderDashboard(background) {
     return;
    }
    if (tab === 'services') {
-    renderManagedServices(previousRoot, section.services, section.categories);
+    renderManagedServices(previousRoot, section.services, section.categories, section.booking_phone);
     $('#edit-service-form')?.updateServiceDirectory(section.categories);
     dashboardSnapshot = snapshot;
     return;
@@ -574,12 +586,14 @@ async function renderDashboard(background) {
  const openApplications = new Set($$('details[open][data-application-key]', previousRoot ?? document)
   .map(details => details.dataset.applicationKey));
  $('#chat').before(chatLauncher);
+ chatLauncher.hidden = true;
+ $('#chat').classList.add('hidden');
  const user=state.user=data.user;
  const hasSpecialistProfile=user.role==='master', isAdmin=user.role==='admin';
  const isClient=user.role==='client' || (hasSpecialistProfile && mode==='client');
  const isMaster=hasSpecialistProfile && !isClient;
  if (hasSpecialistProfile) dashboardMode=mode;
- const tabs=isClient?[['bookings','Мои записи'],['searches','История поиска'],['reviews','Мои отзывы']]:isMaster?[['bookings','Записи клиентов'],['schedule','Моё расписание'],['services','Мои услуги'],['professional-profile','Профиль специалиста']]:[['bookings','Все записи'],['moderation','Модерация отзывов'],['photo-moderation','Модерация фотографий'],['service-applications','Заявки на услуги'],['specialist-applications','Заявки специалистов'],['people','Специалисты и услуги']];
+ const tabs=isClient?[['bookings','Мои записи'],['reviews','Мои отзывы']]:isMaster?[['bookings','Записи клиентов'],['schedule','Моё расписание'],['services','Мои услуги'],['professional-profile','Профиль специалиста']]:[['bookings','Все записи'],['moderation','Модерация отзывов'],['photo-moderation','Модерация фотографий'],['service-applications','Заявки на услуги'],['specialist-applications','Заявки специалистов'],['people','Специалисты и услуги']];
  if (isAdmin) tabs.push(['support','Обращения'], ['categories','Категории услуг'], ['audit','Журнал действий'], ['users','Пользователи'], ['profile','Профиль']);
  else tabs.push(['support','Поддержка'], ['profile','Профиль']);
  const application=data.specialist_application;
@@ -667,16 +681,13 @@ async function renderDashboard(background) {
    $$('[data-complete]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{await api('/bookings/'+b.dataset.complete+'/complete',{});toast('Встреча завершена', 'success');}catch(e){toast(e.message, 'error');}finally{await dashboard();}});
    $$('[data-review]').forEach(b=>b.onclick=()=>reviewForm(Number(b.dataset.review)));
   };$('#booking-status').onchange=()=>{dashboardStatusFilter=$('#booking-status').value;draw();};draw();
- }else if(dashboardTab==='searches'){
-  root.innerHTML='<h2>Недавно вы искали</h2>'+(data.searches.length?data.searches.map(s=>`<button class="search-history" data-query-history="${esc(s.query)}"><span>⌕ &nbsp; ${esc(s.query)}</span><small>${date(s.created_at)}</small><span>↗</span></button>`).join(''):'<div class="empty">Ваши поисковые запросы появятся здесь.</div>');
-  $$('[data-query-history]').forEach(b=>b.onclick=()=>{state.query=b.dataset.queryHistory;state.categoryGroup='';state.category='';state.mode='';state.maxPrice='';location.hash='catalog';});
  }else if(dashboardTab==='reviews'||dashboardTab==='moderation'){
   const reviewFilter = adminFilters['review-filter'];
   const reviews = isAdmin && reviewFilter !== 'all' ? data.reviews.filter(review => review.status === reviewFilter) : data.reviews;
   root.innerHTML=`<h2>${isAdmin?'Отзывы и модерация':'Мои отзывы'}</h2>` +
    (isAdmin ? adminFilter('review-filter', 'Статус отзыва',
     [['pending','На модерации'],['approved','Опубликованные'],['rejected','Отклонённые'],['all','Все']]) : '') +
-   (reviews.length?reviews.map(r=>`<article class="review panel"><div><strong>${esc(r.specialist)}</strong><span class="stars">${'★'.repeat(r.rating)}</span></div><p>${esc(r.content)}</p><div class="review-meta"><small>${esc(r.author)} · ${date(r.created_at)}</small><span class="badge ${esc(r.status)}">${reviewStatuses[r.status]}</span></div>${isAdmin?`<div class="dialog-actions"><button data-moderate="${r.id}" data-status="approved" class="button pale" ${r.status==='approved'?'disabled':''}>Опубликовать</button><button data-moderate="${r.id}" data-status="rejected" class="button outline" ${r.status==='rejected'?'disabled':''}>Отклонить</button></div>`:''}</article>`).join(''): `<div class="empty">${isAdmin ? 'Отзывов с этим статусом нет.' : 'Отзывов пока нет. Клиент может оставить отзыв после завершённой встречи.'}</div>`);
+   (reviews.length?reviews.map(r=>`<article class="review panel"><div><strong>${esc(r.specialist)}</strong><span class="stars">${'★'.repeat(r.rating)}</span></div><p>${esc(r.content)}</p><div class="review-meta"><small>${esc(r.author)} · ${date(r.created_at)}</small><span class="badge ${esc(r.status)}">${reviewStatuses[r.status]}</span></div>${isAdmin?`<div class="dialog-actions"><button data-moderate="${r.id}" data-status="approved" class="button pale" ${r.status==='approved'?'disabled':''}>Опубликовать</button><button data-moderate="${r.id}" data-status="rejected" class="button outline" ${r.status==='rejected'?'disabled':''}>Отклонить</button></div>`:''}</article>`).join(''): `<div class="empty">${isAdmin ? 'Отзывов с этим статусом нет.' : 'Отзывов пока нет. Вы можете оставить отзыв после завершения встречи.'}</div>`);
   if (isAdmin) bindAdminFilter(root, 'review-filter');
   $$('[data-moderate]').forEach(b=>b.onclick=async()=>{try{await api('/admin/moderate',{kind:'review',id:Number(b.dataset.moderate),status:b.dataset.status});await refreshCatalog();await dashboard();toast('Статус отзыва обновлён', 'success');}catch(e){toast(e.message, 'error');}});
  }else if(dashboardTab==='professional-profile'){
@@ -684,40 +695,10 @@ async function renderDashboard(background) {
  }else if(dashboardTab==='profile'){
   if (isAdmin) renderAdminProfile(root, user);
   else renderAccountProfile(root, user);
- }else if(dashboardTab==='schedule'||dashboardTab==='services'){
-  const m=section;
-  if(dashboardTab==='schedule'){
-   root.innerHTML=`<div class="section-title"><div><h2>Свободные слоты</h2><p class="muted">Время Кирова (UTC+3). Пересекающиеся интервалы недоступны.</p></div></div><form id="slot-form" class="panel form-grid"><label class="field">Услуга<select name="service_id" required>${m.services.filter(s=>s.active).map(s=>`<option value="${s.id}" data-mode="${s.mode}">${esc(s.title)} · ${s.duration} мин</option>`).join('')}</select></label><label class="field">Дата и время<input type="datetime-local" name="starts_at" min="${localNow()}" required></label><label class="field">Количество мест<input type="number" name="capacity" min="1" max="50" value="1" required></label><button class="button" type="submit" ${m.services.some(service => service.active) ? '' : 'disabled'}>Добавить слот +</button><p class="form-error" role="alert"></p></form><div class="schedule-list">${m.slots.length?m.slots.map(s=>`<article class="schedule-row ${!s.active?'inactive':''}"><div><strong>${date(s.starts_at)} · ${time(s.starts_at)}</strong><p>${esc(s.service)}</p></div><span>${s.booked} / ${s.capacity} мест занято</span>${s.active?`<button data-close-slot="${s.id}" class="button outline">Закрыть слот</button>`:'<span class="muted">Закрыт</span>'}</article>`).join(''):'<div class="empty">Добавьте первый слот в своё расписание.</div>'}</div>`;
-   root.insertAdjacentHTML('afterbegin', scheduleForm(m.schedule));
-   bindScheduleForm();
-   $('#slot-form').classList.toggle('hidden', Boolean(m.schedule));
-   $('.schedule-list').classList.toggle('hidden', Boolean(m.schedule));
-   $('.section-title', root).classList.toggle('hidden', Boolean(m.schedule));
-   const form=$('#slot-form');
-   const capacity=()=>{const group=form.elements.service_id.selectedOptions[0]?.dataset.mode==='Группа';form.elements.capacity.max=group?'50':'1';if(!group)form.elements.capacity.value=1;};form.elements.service_id.onchange=capacity;capacity();
-   form.onsubmit = async event => {
-    event.preventDefault();
-    const button = $('button:not([type]),button[type=submit]', form);
-    if (button.disabled) return;
-    const data = Object.fromEntries(new FormData(form));
-    data.service_id = Number(data.service_id);
-    data.capacity = Number(data.capacity);
-    button.disabled = true;
-    try {
-     await submitOperation('/master/slots', data);
-     form.reset();
-     toast('Слот добавлен', 'success');
-     dashboard().catch(error => toast(error.message, 'error'));
-    } catch (error) {
-     $('.form-error', form).textContent = error.message;
-    } finally {
-     button.disabled = false;
-    }
-   };
-   $$('[data-close-slot]').forEach(b=>b.onclick=async()=>{try{await api('/master/slots/'+b.dataset.closeSlot+'/close',{});await dashboard();toast('Слот закрыт', 'success');}catch(e){toast(e.message, 'error');}});
-  }else{
-   renderManagedServices(root, m.services, m.categories);
-  }
+ }else if(dashboardTab==='schedule'){
+  renderMasterSchedule(root, section);
+ }else if(dashboardTab==='services'){
+  renderManagedServices(root, section.services, section.categories, section.booking_phone);
  }else if(dashboardTab==='audit'){
   renderAuditLog(root, section.entries);
  }else if(dashboardTab==='support'){
@@ -905,7 +886,32 @@ function reviewForm(booking_id){
 function openChat(){$('#chat').classList.remove('hidden');chatLauncher.classList.add('hidden');$('#chat-input').focus();}
 $('#chat-launch').onclick=openChat;
 $('#chat-close').onclick=()=>{$('#chat').classList.add('hidden');chatLauncher.classList.remove('hidden');};
-$('#chat-form').onsubmit=async e=>{e.preventDefault();const input=$('#chat-input'),message=input.value.trim();if(!message)return;const list=$('#chat-messages');list.insertAdjacentHTML('beforeend',`<div class="bubble user">${esc(message)}</div>`);input.value='';const button=$('button',$('#chat-form'));button.disabled=true;try{const r=await api('/consult',{message});list.insertAdjacentHTML('beforeend',`<div class="bubble">${esc(r.reply)}${r.specialist_id?`<button class="button pale" data-profile="${r.specialist_id}" data-preferred-service="${r.service_id}">Посмотреть специалиста ↗</button>`:''}</div>`);bindProfiles(list);}catch(e){list.insertAdjacentHTML('beforeend',`<div class="bubble">${esc(e.message)}. Попробуйте ещё раз.</div>`);}finally{button.disabled=false;list.scrollTop=list.scrollHeight;}};
+let awaitingConsultationDetails = false;
+$('#chat-form').onsubmit = async event => {
+ event.preventDefault();
+ const input = $('#chat-input');
+ const message = input.value.trim();
+ const button = $('button', event.currentTarget);
+ if (!message || button.disabled) return;
+ const list = $('#chat-messages');
+ list.insertAdjacentHTML('beforeend', `<div class="bubble user">${esc(message)}</div>`);
+ list.scrollTop = list.scrollHeight;
+ input.value = '';
+ button.disabled = true;
+ try {
+  const result = await api('/consult', {message, clarified:awaitingConsultationDetails});
+  awaitingConsultationDetails = result.needs_clarification === true;
+  list.insertAdjacentHTML('beforeend', `<div class="bubble">${esc(result.reply)}${result.specialist_id ?
+   `<button class="button pale" data-profile="${result.specialist_id}" data-preferred-service="${result.service_id}">Посмотреть специалиста ↗</button>` : ''}</div>`);
+  bindProfiles(list.lastElementChild);
+ } catch (error) {
+  list.insertAdjacentHTML('beforeend', `<div class="bubble">${esc(error.message)}. Попробуйте ещё раз.</div>`);
+  if (!input.value) input.value = message;
+ } finally {
+  button.disabled = false;
+  list.scrollTop = list.scrollHeight;
+ }
+};
 $('#modal-close').onclick=closeModal;
 $('#modal').addEventListener('cancel', event => {
  if ($('#modal form[data-pending-deletion]')) event.preventDefault();

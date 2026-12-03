@@ -142,6 +142,7 @@ for (const width of [390,1280]) {
     await page.keyboard.press('Escape');
     await expect(page.locator('#modal')).not.toBeVisible();
     // Launcher survives repeated catalog renders and remains interactive.
+    if (width === 390) await page.getByRole('button',{name:'Фильтры',exact:true}).click();
     await page.getByRole('button',{name:'Сбросить',exact:true}).click();
     await page.getByRole('button',{name:'Открыть онлайн-консультацию'}).click();
     await expect(page.locator('#chat')).toBeVisible();

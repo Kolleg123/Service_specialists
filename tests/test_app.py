@@ -137,7 +137,10 @@ def test_registration_and_search_history(app):
     assert result.status_code == 200
     assert result.json['user']['role'] == 'client'
     assert post(c, '/searches', {'query': 'Английский'}).status_code == 200
-    assert c.get('/api/dashboard').json['searches'][0]['query'] == 'Английский'
+    assert 'searches' not in c.get('/api/dashboard').json
+    with sqlite3.connect(app.config['DATABASE']) as connection:
+        assert connection.execute('SELECT query FROM searches WHERE user_id=?',
+                                  (result.json['user']['id'],)).fetchone() == ('Английский',)
     assert post(c, '/logout', {}).status_code == 200
     assert c.get('/api/dashboard').status_code == 401
     assert post(c, '/register', d).status_code == 409
@@ -242,3 +245,14 @@ def test_confirmation_snapshot_is_checked_atomically(app, field, value):
     slot = c.get('/api/slots/1').json['slots'][0]
     r = post(c, '/bookings', {'slot_id': slot['id'], 'address': 'Киров, Ленина 10', field: value})
     assert r.status_code == 409 and 'Условия записи изменились' in r.json['error']
+
+
+def test_consultation_ends_after_one_clarification(app):
+    guest = app.test_client()
+    request = {'message': 'Нужен ветеринар для попугая'}
+    first = post(guest, '/consult', request).json
+    assert first['specialist_id'] is None and first['needs_clarification']
+    last = post(guest, '/consult', {'message': 'Просто осмотр попугая', 'clarified': True}).json
+    assert last['specialist_id'] is None and not last.get('needs_clarification')
+    assert 'Подходящего специалиста пока не нашли' in last['reply']
+    assert post(guest, '/consult', {'message': 'Протекает кран', 'clarified': True}).json['specialist_id'] == 1

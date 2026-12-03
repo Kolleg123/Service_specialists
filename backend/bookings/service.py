@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timedelta
 from backend.bookings.notifications import notify_booking
 from backend.bookings.schedule import (BOOKING_WINDOW_DAYS, free_gaps, reserve_first, schedule_for,
                                        schedule_windows)
-from backend.moderation.services import CONTACT_FIELDS, PUBLIC_DETAILS, PUBLIC_SERVICE
+from backend.moderation.services import BOOKING_PHONE, CONTACT_FIELDS, PUBLIC_DETAILS, PUBLIC_SERVICE
 
 
 class BookingError(Exception):
@@ -99,7 +99,8 @@ def _daily_capacity(start, end, duration, remaining, busy):
 
 
 def _services(connection, specialist_id, service_id):
-    return connection.execute(f'''SELECT v.* FROM services v JOIN specialists p ON p.id=v.specialist_id
+    return connection.execute(f'''SELECT v.id,v.title,v.duration,v.mode,v.price,{PUBLIC_DETAILS}
+        FROM services v JOIN specialists p ON p.id=v.specialist_id
         WHERE p.id=? AND {PUBLIC_SERVICE} AND (? IS NULL OR v.id=?) ORDER BY v.id''',
         (specialist_id, service_id, service_id)).fetchall()
 
@@ -147,7 +148,7 @@ def _scheduled_slots(connection, schedule, services, current_time, requested_day
                             capacity=1, active=1, remaining=remaining, mode=service['mode'],
                             price=service['price'], duration=service['duration'],
                             service_address=service['service_address'],
-                            has_contact=bool(service['contact_phone'] or service['contact_instructions']))
+                            has_contact=bool(service['has_contact']))
                 if reserved is not None and requested_day is not None:
                     slot['reserved_start'] = reserved.isoformat(timespec='seconds')
                 slots.append(slot)
@@ -286,7 +287,7 @@ def create_booking(connection, user_id, data, clock, validate_address):
             raise BookingError('Вы уже записаны на это время', 409)
     else:
         slot_id = _persist_slot(connection, slot)
-    service = connection.execute('''SELECT v.title,v.mode,v.service_address,v.contact_phone,
+    service = connection.execute(f'''SELECT v.title,v.mode,v.service_address,{BOOKING_PHONE} contact_phone,
         v.contact_instructions,p.name specialist_name FROM services v
         JOIN specialists p ON p.id=v.specialist_id WHERE v.id=?''', (slot['service_id'],)).fetchone()
     details = {key: service[key] for key in ('mode', *CONTACT_FIELDS)}

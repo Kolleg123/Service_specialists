@@ -117,15 +117,20 @@ function managementConfirmation(title, description, reason, action, options = {}
  };
 }
 
-function serviceFormFields(service = {}) {
+function serviceFormFields(profilePhone, service = {}) {
  return `<label class="field service-title-field">Название<input name="title" minlength="3" maxlength="100" required value="${esc(service.title)}"></label>
   <label class="field">Стоимость, ₽<input name="price" type="number" min="0" max="1000000" required value="${service.price ?? ''}"></label>
   <label class="field">Длительность, мин<input name="duration" type="number" min="15" max="480" required value="${service.duration ?? 60}"></label>
   ${serviceCategoryFields()}
   <label class="field">Формат<select name="mode">${['Выезд','У специалиста','Онлайн','Группа'].map(mode =>
    `<option ${mode === service.mode ? 'selected' : ''}>${mode}</option>`).join('')}</select></label>
-  <label class="field">Контактный телефон
-   <input name="contact_phone" type="tel" required inputmode="numeric" autocomplete="tel" placeholder="+7 (___) ___-__-__" value="${esc(service.contact_phone)}"></label>
+  <div class="service-phone-field">
+   <label class="phone-override"><input name="override_phone" type="checkbox" ${service.contact_phone ? 'checked' : ''}>
+    Указать другой номер для этой услуги</label>
+   <p class="muted phone-default">${profilePhone ? 'Номер из профиля: ' + esc(profilePhone) : 'Добавьте номер в профиле специалиста или укажите его для этой услуги.'}</p>
+   <label class="field">Контактный телефон
+    <input name="contact_phone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="+7 (___) ___-__-__" value="${esc(service.contact_phone)}"></label>
+  </div>
   <label class="field service-address-field"><span>Адрес оказания услуги</span>
    <input name="service_address" minlength="5" maxlength="250" value="${esc(service.service_address)}">
    <small class="muted">Этот адрес увидят посетители каталога.</small></label>
@@ -195,6 +200,15 @@ function bindServiceForm(form, path, categories, initialCategory, inModal = fals
  bindServiceCategories(form, categories, initialCategory);
  const phone = form.elements.contact_phone;
  bindServicePhone(phone);
+ const override = form.elements.override_phone;
+ const syncPhone = () => {
+  phone.required = override.checked;
+  phone.disabled = !override.checked;
+  phone.closest('label').hidden = !override.checked;
+  $('.phone-default', form).hidden = override.checked;
+ };
+ override.onchange = syncPhone;
+ syncPhone();
  const mode = form.elements.mode;
  const address = form.elements.service_address;
  const syncAddress = () => {
@@ -210,6 +224,8 @@ function bindServiceForm(form, path, categories, initialCategory, inModal = fals
   event.preventDefault();
   const data = Object.fromEntries(new FormData(form));
   delete data.category_group;
+  delete data.override_phone;
+  data.contact_phone = override.checked ? data.contact_phone : null;
   data.price = Number(data.price);
   data.duration = Number(data.duration);
   const button = $('button[type=submit]', form);
@@ -220,6 +236,7 @@ function bindServiceForm(form, path, categories, initialCategory, inModal = fals
     await submitOperation(path, data);
     form.reset();
     phone.setCustomValidity('');
+    syncPhone();
     syncAddress();
     form.updateServiceDirectory(categories);
    } else {
@@ -236,24 +253,30 @@ function bindServiceForm(form, path, categories, initialCategory, inModal = fals
  };
 }
 
-function renderManagedServices(root, services, categories) {
+function renderManagedServices(root, services, categories, profilePhone) {
  if (!$('#service-form', root)) {
   root.innerHTML = `<h2>Мои услуги</h2><div class="service-list"></div>
-   <h3>Добавить услугу</h3><form id="service-form" class="panel service-form">${serviceFormFields()}
+   <h3>Добавить услугу</h3><form id="service-form" class="panel service-form">${serviceFormFields(profilePhone)}
    <button type="submit" class="button">Добавить услугу +</button><p class="form-error" role="alert"></p></form>`;
   bindServiceForm($('#service-form', root), '/master/services', categories);
  } else {
-  $('#service-form', root).updateServiceDirectory(categories);
+  const form = $('#service-form', root);
+  form.updateServiceDirectory(categories);
+  $('.phone-default', form).textContent = profilePhone ? 'Номер из профиля: ' + profilePhone :
+   'Добавьте номер в профиле специалиста или укажите его для этой услуги.';
  }
  const list = $('.service-list', root);
- const snapshot = JSON.stringify([services, categories]);
+ const snapshot = JSON.stringify([services, categories, profilePhone]);
  if (list.dataset.snapshot === snapshot) return;
  list.dataset.snapshot = snapshot;
  list.innerHTML = services.map(service => `
   <article class="panel service-row" data-service-id="${service.id}">
    <div><h3>${esc(service.title)}</h3><p>${esc(service.mode)} · ${service.duration} мин ·
     ${serviceStatus[service.moderation_status]}${service.active ? '' : ' · Скрыта'}</p>
-   <p>${esc(serviceCategoryLabel(categories, service.category_id))} · ${money(service.price)}</p>
+   <p>${esc(serviceCategoryLabel(categories, service.category_id))}</p>
+   <strong class="service-price">${money(service.price)}</strong>
+   <p>${service.contact_phone ? 'Отдельный номер: ' + esc(service.contact_phone) :
+    profilePhone ? 'Номер из профиля: ' + esc(profilePhone) : 'Контактный телефон не указан'}</p>
    ${service.draft ? `<p>Изменения «${esc(service.draft.title)}» · ${serviceStatus[service.draft_status]} · ${esc(serviceCategoryLabel(categories, service.draft.category_id))}</p>` : ''}
    ${(service.draft_reason || service.moderation_reason) ? `<p>Причина отклонения: ${esc(service.draft_reason || service.moderation_reason)}</p>` : ''}
    <div class="dialog-actions"><button data-edit-service class="button outline">Изменить</button>
@@ -263,7 +286,7 @@ function renderManagedServices(root, services, categories) {
   const row = $(`[data-service-id="${service.id}"]`, root);
   $('[data-edit-service]', row).onclick = () => {
    const edited = service.draft ?? service;
-   modal(`<h2>Изменить услугу</h2><form id="edit-service-form" class="service-form">${serviceFormFields(edited)}
+   modal(`<h2>Изменить услугу</h2><form id="edit-service-form" class="service-form">${serviceFormFields(profilePhone, edited)}
     <button type="submit" class="button">Отправить на проверку</button><p class="form-error" role="alert"></p></form>`, 'service-editor');
    bindServiceForm($('#edit-service-form'), `/master/services/${service.id}/edit`, categories, edited.category_id, true);
   };

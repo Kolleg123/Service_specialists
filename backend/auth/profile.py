@@ -152,7 +152,7 @@ def retire_specialist(connection, specialist_id, *, remove_identity=False):
     connection.execute('''UPDATE specialists SET active=0,deleted=1,photo=? WHERE id=?''',
                        (DEFAULT_PHOTO, specialist_id))
     if remove_identity:
-        connection.execute('''UPDATE specialists SET name=?,education='',skills='',bio='',location=''
+        connection.execute('''UPDATE specialists SET name=?,education='',skills='',bio='',location='',booking_phone=NULL
             WHERE id=?''', (DELETED_NAME, specialist_id))
     connection.execute("UPDATE users SET role='client',specialist_id=NULL WHERE specialist_id=? AND role='master'",
                        (specialist_id,))

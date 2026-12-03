@@ -86,6 +86,8 @@ test('the mobile service editor shows the address only for relevant formats', as
   expect(await address.evaluate(input => input.required)).toBe(true);
   await mode.selectOption('Онлайн');
   await expect(address).toBeHidden();
+  await expect(form.getByLabel('Контактный телефон')).toBeHidden();
+  await form.getByRole('checkbox', {name:'Указать другой номер для этой услуги'}).check();
   await expect(form.getByLabel('Контактный телефон')).toBeVisible();
   await expect(form.getByLabel('Инструкции для клиента')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

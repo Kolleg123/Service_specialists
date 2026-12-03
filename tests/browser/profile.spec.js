@@ -109,6 +109,15 @@ test('specialist updates their public name and photo, and admin removes only the
   await expect(accountAvatar).toHaveAttribute('src', /^\/uploads\//);
   const photo = await accountAvatar.getAttribute('src');
   await expect(page.locator('#avatar-preview img')).toHaveAttribute('src', photo);
+  for (const width of [360, 390, 1440]) {
+   await page.setViewportSize({width, height:900});
+   await expect(page.locator('#avatar-preview img')).toBeVisible();
+   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+   await page.getByRole('button', {name:'Изменить данные'}).click();
+   await expect(page.getByLabel('ФИО')).toBeFocused();
+   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+   await page.locator('#cancel-profile-edit').click();
+  }
   await page.locator('#avatar-file').setInputFiles({name:'broken.png', mimeType:'image/png', buffer:Buffer.from('bad image')});
   await expect(page.locator('#avatar-form [role=alert]')).toContainText('Не удалось открыть изображение');
   await expect(page.getByRole('button', {name:'Сохранить фото'})).toBeDisabled();
