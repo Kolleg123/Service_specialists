@@ -1,0 +1,10 @@
+[Unit]
+Description=Process Svobodno notification queue
+After=svobodno.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Service_specialists
+ExecStart=%h/Service_specialists/.venv/bin/python -m flask --app app:create_app process-notifications
+StandardOutput=journal
+StandardError=journal
