@@ -62,6 +62,7 @@ test('searchable dropdown supports touch, keyboard and Escape inside the booking
   try {
     await page.goto('/');
     const trigger = page.getByRole('button',{name:/Направление —/});
+    await page.getByRole('button', {name:'Фильтры', exact:true}).tap();
     await trigger.tap();
     const menu = page.locator('.select-popup:popover-open');
     const search = menu.getByRole('searchbox');

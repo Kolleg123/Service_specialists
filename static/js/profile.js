@@ -60,15 +60,15 @@ function renderAccountProfile(root, user) {
       <span class="muted avatar-file-hint">JPG, PNG или WEBP · до 1 МБ</span>
       <button class="button" type="submit" disabled>Сохранить фото</button>
       <p class="form-error" role="alert"></p>
+      <button id="remove-avatar" class="text-button danger" type="button" ${user.avatar || user.photo_submission ? '' : 'hidden'}>Удалить фото</button>
      </form>
      <div id="avatar-moderation" aria-live="polite">${photoStatus(user.photo_submission)}</div>
-     <button id="remove-avatar" class="text-button danger" type="button" ${user.avatar || user.photo_submission ? '' : 'hidden'}>Удалить фото</button>
    </div></section>
    <section><h3>Личные данные</h3>
     <div id="profile-view" class="profile-view">
      <p><span>ФИО</span><strong>${esc(user.name)}</strong></p>
      <p><span>Неизменяемый логин</span><strong>${esc(user.username || '—')}</strong></p>
-     <h3>Электронная почта</h3><p class="profile-email"><strong>${esc(user.email || '—')}</strong></p>
+     <p><span>Электронная почта</span><strong>${esc(user.email || '—')}</strong></p>
      <button id="edit-profile" class="button">Изменить данные</button>
     </div>
     <form id="profile-form" hidden>

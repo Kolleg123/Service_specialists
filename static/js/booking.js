@@ -13,6 +13,157 @@ function serviceVisitDetails(service) {
   return `<div class="visit-details"><p>${place}</p><p class="muted">${contact}</p></div>`;
 }
 
+let masterScheduleDate = '';
+let masterScheduleUser = null;
+
+function renderMasterSchedule(root, {schedule, services, slots}) {
+ const now = localNow();
+ const today = now.slice(0, 10);
+ if (masterScheduleUser !== state.user.id) {
+  masterScheduleUser = state.user.id;
+  masterScheduleDate = today;
+ }
+ const activeServices = services.filter(service => service.active);
+ root.innerHTML = `<h2>Моё расписание</h2>
+  <div class="master-schedule">
+   <section class="panel schedule-calendar" aria-label="Календарь расписания">
+    <div class="calendar-navigation">
+     <button type="button" class="button outline" data-calendar-move="-1" aria-label="Предыдущий месяц">←</button>
+     <h3 aria-live="polite"></h3>
+     <button type="button" class="button outline" data-calendar-move="1" aria-label="Следующий месяц">→</button>
+    </div>
+    <div class="calendar-grid calendar-weekdays" aria-hidden="true">${WEEKDAYS.map(day => `<span>${day}</span>`).join('')}</div>
+    <div class="calendar-grid calendar-days" role="group" aria-label="Дни месяца"></div>
+   </section>
+   <section class="panel schedule-day" aria-labelledby="schedule-day-title">
+    <h3 id="schedule-day-title" aria-live="polite"></h3>
+    <p class="muted">Время Кирова (UTC+3).</p>
+    <div class="schedule-list"></div>
+    ${schedule ? '' : `<form id="slot-form" class="form-grid">
+     <label class="field">Услуга<select name="service_id" required>${activeServices.map(service =>
+      `<option value="${service.id}" data-mode="${esc(service.mode)}">${esc(service.title)} · ${service.duration} мин</option>`).join('')}</select></label>
+     <label class="field">Дата и время<input type="datetime-local" name="starts_at" min="${now}" required></label>
+     <label class="field">Количество мест<input type="number" name="capacity" min="1" max="50" value="1" required></label>
+     <button class="button" type="submit" ${activeServices.length ? '' : 'disabled'}>Добавить слот +</button>
+     <p class="form-error" role="alert"></p>
+    </form>`}
+   </section>
+  </div>
+  ${scheduleForm(schedule)}`;
+ bindScheduleForm();
+
+ const slotsByDate = new Map();
+ for (const slot of slots) {
+  const key = slot.starts_at.slice(0, 10);
+  if (!slotsByDate.has(key)) slotsByDate.set(key, []);
+  slotsByDate.get(key).push(slot);
+ }
+ const workingDay = day => schedule?.weekdays.includes(day.getUTCDay() || 7);
+ const form = $('#slot-form', root);
+ const renderMonth = () => {
+  const selected = new Date(masterScheduleDate + 'T00:00:00Z');
+  const first = new Date(selected);
+  first.setUTCDate(1);
+  first.setUTCDate(1 - (first.getUTCDay() + 6) % 7);
+  const month = selected.getUTCMonth();
+  $('.calendar-navigation h3', root).textContent = selected.toLocaleDateString('ru-RU',
+   {month:'long', year:'numeric', timeZone:'UTC'});
+  const grid = $('.calendar-days', root);
+  grid.replaceChildren();
+  const end = new Date(selected);
+  end.setUTCMonth(month + 1, 1);
+  end.setUTCDate(1 + (8 - end.getUTCDay()) % 7);
+  for (const day = new Date(first); day < end; day.setUTCDate(day.getUTCDate() + 1)) {
+   const key = day.toISOString().slice(0, 10);
+   const marked = schedule ? workingDay(day) : slotsByDate.has(key);
+   const button = document.createElement('button');
+   button.type = 'button';
+   button.dataset.scheduleDate = key;
+   button.textContent = day.getUTCDate();
+   button.classList.toggle('outside-month', day.getUTCMonth() !== month);
+   button.classList.toggle('has-schedule', Boolean(marked));
+   button.setAttribute('aria-label', day.toLocaleDateString('ru-RU',
+    {dateStyle:'full', timeZone:'UTC'}) + (marked ? schedule ? ', рабочий день' : ', есть слоты' : ''));
+   button.setAttribute('aria-pressed', String(key === masterScheduleDate));
+   if (key === today) button.setAttribute('aria-current', 'date');
+   button.onclick = () => {
+    masterScheduleDate = key;
+    renderMonth();
+    grid.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+   };
+   grid.append(button);
+  }
+
+  $('#schedule-day-title', root).textContent = selected.toLocaleDateString('ru-RU',
+   {dateStyle:'full', timeZone:'UTC'});
+  const list = $('.schedule-list', root);
+  const daySlots = slotsByDate.get(masterScheduleDate) ?? [];
+  if (schedule) {
+   list.innerHTML = workingDay(selected) ?
+    `<p>Рабочие часы: ${esc(schedule.opens_at)}–${esc(schedule.closes_at)}</p>
+     ${schedule.lunch_start ? `<p>Перерыв: ${esc(schedule.lunch_start)}–${esc(schedule.lunch_end)}</p>` : ''}
+     ${schedule.mode === 'day' ? `<p>Дневной лимит: ${schedule.daily_limit} записей</p>` : ''}` :
+    '<p class="muted">Выходной по расписанию.</p>';
+  } else {
+   list.innerHTML = daySlots.length ? daySlots.map(slot => `<article class="schedule-row ${slot.active ? '' : 'inactive'}">
+    <div><strong>${time(slot.starts_at)}</strong><p>${esc(slot.service)}</p></div>
+    <span>${slot.booked} / ${slot.capacity} мест занято</span>
+    ${slot.active ? `<button data-close-slot="${slot.id}" class="button outline">Закрыть слот</button>` :
+     '<span class="muted">Закрыт</span>'}</article>`).join('') : '<p class="muted">На эту дату слотов нет.</p>';
+   for (const button of $$('[data-close-slot]', list)) button.onclick = async () => {
+    button.disabled = true;
+    try {
+     await api('/master/slots/' + button.dataset.closeSlot + '/close', {});
+     await dashboard();
+     toast('Слот закрыт', 'success');
+    } catch (error) {
+     toast(error.message, 'error');
+    } finally {
+     button.disabled = false;
+    }
+   };
+   const start = form.elements.starts_at;
+   form.hidden = masterScheduleDate < today;
+   start.value = masterScheduleDate > today ? masterScheduleDate + 'T09:00' : '';
+  }
+ };
+ for (const button of $$('[data-calendar-move]', root)) button.onclick = () => {
+  const month = new Date(masterScheduleDate.slice(0, 7) + '-01T00:00:00Z');
+  month.setUTCMonth(month.getUTCMonth() + Number(button.dataset.calendarMove));
+  masterScheduleDate = month.toISOString().slice(0, 10);
+  renderMonth();
+ };
+ renderMonth();
+
+ if (!form) return;
+ const syncCapacity = () => {
+  const group = form.elements.service_id.selectedOptions[0]?.dataset.mode === 'Группа';
+  form.elements.capacity.max = group ? '50' : '1';
+  if (!group) form.elements.capacity.value = 1;
+ };
+ form.elements.service_id.onchange = syncCapacity;
+ syncCapacity();
+ form.onsubmit = async event => {
+  event.preventDefault();
+  const button = $('button[type=submit]', form);
+  if (button.disabled) return;
+  const data = Object.fromEntries(new FormData(form));
+  data.service_id = Number(data.service_id);
+  data.capacity = Number(data.capacity);
+  button.disabled = true;
+  try {
+   await submitOperation('/master/slots', data);
+   masterScheduleDate = data.starts_at.slice(0, 10);
+   toast('Слот добавлен', 'success');
+   await dashboard();
+  } catch (error) {
+   $('.form-error', form).textContent = error.message;
+  } finally {
+   button.disabled = false;
+  }
+ };
+}
+
 function scheduleForm(schedule) {
   return `<form id="weekly-schedule" class="panel form-grid">
     <div class="field schedule-mode-field"><span class="field-label">Режим записи</span>
@@ -137,7 +288,6 @@ class BookingFlow {
       <nav class="booking-steps" aria-label="Этапы записи"></nav>
       <label class="field">Услуга<select id="booking-service">${s.services.map(v => `<option value="${v.id}">${esc(v.title)} · ${money(v.price)} · ${v.duration} мин</option>`).join('')}</select></label>
       <p class="muted" data-profile-service-category></p>
-      <p class="timezone-note">Время Кирова · UTC+3.</p>
       <div id="service-visit"></div>
       <div id="booking-notice" role="status" aria-live="polite"></div>
       <div id="step-content"></div>
@@ -248,10 +398,11 @@ class BookingFlow {
       $('#back-catalog').onclick = closeModal;
       return;
     }
+    content.insertAdjacentHTML('beforeend', '<p class="timezone-note">Время Кирова · UTC+3.</p>');
     const pageSize = 4;
     const pageDays = days.slice(this.page * pageSize, (this.page + 1) * pageSize);
     content.insertAdjacentHTML('beforeend', `<div class="date-navigation"><button id="previous-dates" class="button outline" aria-label="Предыдущие даты" ${this.page === 0 ? 'disabled' : ''}>← Назад</button><strong aria-live="polite">${date(pageDays[0])} — ${date(pageDays.at(-1))}</strong><button id="next-dates" class="button outline" aria-label="Следующие даты" ${(this.page + 1) * pageSize >= days.length ? 'disabled' : ''}>Далее →</button></div>
-      <div class="date-grid" role="group" aria-label="Доступные даты">${pageDays.map(d => `<button data-day="${d}" aria-pressed="${this.day === d}"><b>${new Date(d + 'T12:00:00').getDate()}</b><span>${new Date(d + 'T12:00:00').toLocaleDateString('ru-RU', {month:'short', weekday:'short'})}</span></button>`).join('')}</div>
+      <div class="date-grid" role="group" aria-label="Доступные даты">${pageDays.map(d => `<button data-day="${d}" aria-pressed="${this.day === d}"><b>${Number(d.slice(8))}</b><span>${new Date(d + 'T12:00:00Z').toLocaleDateString('ru-RU', {month:'short', weekday:'short', timeZone:'UTC'})}</span></button>`).join('')}</div>
       <p class="date-range">Расписание опубликовано до ${date(days.at(-1))}.</p>
       <label class="field date-jump">Перейти к дате<input id="jump-date" type="date" min="${days[0]}" max="${days.at(-1)}" value="${this.day || ''}"></label>
       ${this.dateOnly ? (this.slot ? `<section class="booking-availability" tabindex="-1"><h4>Дата доступна</h4>

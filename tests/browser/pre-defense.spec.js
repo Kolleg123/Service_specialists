@@ -46,6 +46,8 @@ for (const width of [1440, 768, 390]) {
   expect(await form.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   if (width === 390) {
    const phone = form.getByLabel('Контактный телефон');
+   await expect(phone).toBeHidden();
+   await form.getByRole('checkbox', {name:'Указать другой номер для этой услуги'}).check();
    expect(await phone.evaluate(el => el.validity.valueMissing)).toBe(true);
    await phone.pressSequentially('8a3322');
    await expect(phone).toHaveValue('+7 (833) 22');

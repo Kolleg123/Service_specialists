@@ -142,5 +142,66 @@ def test_phone_required_for_create_and_edit(app, phone):
         payload['contact_phone'] = phone
     for route in ('/master/services', '/master/services/1/edit'):
         response = post(master, route, payload)
-        assert response.status_code == 400
-        assert 'телефон' in response.json['error']
+        if route.endswith('/edit') and phone is None:
+            assert response.status_code == 200  # Older callers may omit the unchanged override.
+        else:
+            assert response.status_code == 400
+            assert 'телефон' in response.json['error']
+
+
+def test_profile_phone_inheritance_and_moderation(app):
+    master, admin, customer = (client(app, role) for role in ('master', 'admin', 'client'))
+    first, changed, override = '+78332251111', '+78332252222', '+78332253333'
+    route = '/api/master/profile'
+    initial = master.get(route).json['profile']
+    assert initial['booking_phone'] is None
+    data = {key: value for key, value in initial.items() if key not in ('name', 'category_group_id')}
+    data['category'] = initial['category_group_id']
+
+    def profile_phone(phone):
+        csrf = master.get('/api/session').json['csrf']
+        return master.patch(route, json={**data, 'booking_phone': phone}, headers={'X-CSRF-Token': csrf})
+
+    assert profile_phone(first).status_code == 200
+    ident = publish(master, admin, contact_phone=None, contact_instructions=None)
+    for offset in range(20, 25):
+        start = (now() + timedelta(days=offset)).replace(hour=10, minute=0)
+        result = post(master, '/master/slots', {'service_id': ident, 'starts_at': start.isoformat(timespec='minutes')})
+        assert result.status_code == 201
+    public_paths = ('/api/catalog', f'/api/services/{ident}', f'/api/slots/1?service_id={ident}')
+    for path in public_paths:
+        result = customer.get(path)
+        assert result.status_code == 200
+        assert 'booking_phone' not in str(result.json) and first not in str(result.json)
+    slots = customer.get(public_paths[-1]).json['slots']
+    assert len(slots) == 5 and all(slot['has_contact'] for slot in slots)
+
+    def book(index, phone):
+        response = post(customer, '/bookings', {'slot_id': slots[index]['id']})
+        assert response.status_code == 201
+        booking = next(row for row in bookings(customer) if row['id'] == response.json['id'])
+        assert booking['contact_phone'] == phone
+        return booking['id']
+
+    def edit(phone):
+        assert post(master, f'/master/services/{ident}/edit', {**SERVICE, 'contact_phone': phone}).status_code == 200
+        return next(row for row in master.get('/api/master').json['services'] if row['id'] == ident)
+
+    def approve(service):
+        assert post(admin, decision(ident), {'status': 'approved', 'revision': service['revision']}).status_code == 200
+
+    old_booking = book(0, first)
+    assert profile_phone(changed).status_code == 200
+    assert profile_phone('').status_code == 400
+    draft = edit(override)
+    assert draft['contact_phone'] is None and draft['draft']['contact_phone'] == override
+    book(1, changed)
+    approve(draft)
+    book(2, override)
+    draft = edit(None)
+    assert draft['contact_phone'] == override and draft['draft']['contact_phone'] is None
+    assert profile_phone('').status_code == 400
+    book(3, override)
+    approve(draft)
+    book(4, changed)
+    assert next(row for row in bookings(customer) if row['id'] == old_booking)['contact_phone'] == first

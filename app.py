@@ -23,6 +23,7 @@ from backend.bookings.service import BookingError, available_slots, check_manual
 from backend.bookings.lifecycle import (CUSTOMER_ROLES, booking_interval, booking_policy, cancellation_reason,
                                store_transition, transition_booking, upcoming_master_bookings)
 from backend.auth.password_recovery import RecoveryDelivery
+from backend.auth.phone import normalize_phone
 from backend.auth.runtime import allowed_account, configure, demo_email, env_flag, register_admin_command
 from backend.database.idempotency import IdempotencyError, Operation
 
@@ -537,7 +538,8 @@ def create_app(test_config=None):
             group_labels = {row['id']: row['name'] for row in c.execute(
                 'SELECT id,name FROM service_categories WHERE parent_id IS NULL AND archived=0')}
             specialists = []
-            for row in c.execute('SELECT * FROM specialists WHERE active=1 ORDER BY id'):
+            for row in c.execute('''SELECT id,name,profession,category,experience,education,skills,bio,photo,
+                    location,active,deleted,category_group_id FROM specialists WHERE active=1 ORDER BY id'''):
                 s = dict(row)
                 s['category_label'] = group_labels.get(s['category_group_id'], s['category'])
                 s['services'] = services.get(s['id'], [])
@@ -791,7 +793,6 @@ def create_app(test_config=None):
                 LEFT JOIN booking_payments pay ON pay.rowid=(
                     SELECT rowid FROM booking_payments WHERE booking_id=b.id ORDER BY rowid DESC LIMIT 1)
                 WHERE {where} ORDER BY datetime(b.created_at) DESC,b.id DESC''', params).fetchall()
-            searches = c.execute('SELECT * FROM searches WHERE user_id=? ORDER BY id DESC LIMIT 30', (user['id'],)).fetchall()
             reviews = c.execute('SELECT r.*,p.name specialist,u.name author FROM reviews r JOIN specialists p ON p.id=r.specialist_id JOIN users u ON u.id=r.user_id ' + ('' if user['role'] == 'admin' else 'WHERE r.user_id=? ') + 'ORDER BY r.id DESC', () if user['role'] == 'admin' else (user['id'],)).fetchall()
             profile_groups = ([dict(row) for row in c.execute('''SELECT id,name FROM service_categories
                 WHERE parent_id IS NULL AND archived=0 ORDER BY name,id''')] if client_view else [])
@@ -824,7 +825,7 @@ def create_app(test_config=None):
             for field in payment_fields:
                 del row[field]
             rows.append(row)
-        return jsonify(bookings=rows, pending=pending, searches=[dict(r) for r in searches], reviews=[dict(r) for r in reviews],
+        return jsonify(bookings=rows, pending=pending, reviews=[dict(r) for r in reviews],
                        specialist_application=application, specialist_categories=profile_groups,
                        user=profile,
                        server_now=current_time.isoformat(timespec='seconds'))
@@ -916,15 +917,18 @@ def create_app(test_config=None):
 
     @app.post('/api/consult')
     def consult():
-        message = str(request.get_json().get('message', '')).strip().lower()
+        data = request.get_json()
+        message = str(data.get('message', '')).strip().lower()
+        unavailable = ('Подходящего специалиста пока не нашли. Помощник ещё в разработке. '
+                       'Попробуйте описать задачу другими словами или выберите услугу в каталоге.')
         if not 1 <= len(message) <= 1000:
             return fail('Опишите задачу в пределах 1000 символов')
         rules = [(['кран', 'теч', 'труба', 'сантех', 'унитаз', 'засор'], 1, ('plumbing',), 'Похоже, вам нужен сантехник. Если вода течёт, по возможности перекройте её подачу. Специалист поможет найти причину и устранить протечку.'),
-                 (['розет', 'электр', 'провод', 'свет'], 2, ('electrical',), 'Рекомендую электрика. Не касайтесь оголённых проводов. При запахе гари отключите питание, если это безопасно, и обратитесь в аварийную службу.'),
-                 (['стриж', 'волос', 'уклад', 'красот'], 3, ('hair',), 'С новой стрижкой и уходом за волосами поможет стилист.'),
-                 (['англий', 'язык', 'экзамен', 'репетитор'], 4, ('english',), 'Для занятий английским рекомендую преподавателя. Можно выбрать индивидуальный урок или разговорный клуб.'),
-                 (['массаж', 'спин', 'мышц'], 5, ('massage',), 'По расслабляющему массажу можно обратиться к массажисту. При боли или травме сначала обратитесь к врачу: этот помощник не ставит диагнозов.'),
-                 (['семинар', 'фото', 'съём', 'мастер-класс'], 6, ('portrait', 'photo-lessons'), 'Специалист проводит фотосессии и групповые мастер-классы. При записи на мастер-класс выберите количество мест.')]
+                 (['розет', 'электрик', 'электромонтаж', 'проводк', 'выключател', 'не горит свет'], 2, ('electrical',), 'Рекомендую электрика. Не касайтесь оголённых проводов. При запахе гари отключите питание, если это безопасно, и обратитесь в аварийную службу.'),
+                 (['стриж', 'волос', 'укладку волос', 'парикмахер'], 3, ('hair',), 'С новой стрижкой и уходом за волосами поможет стилист.'),
+                 (['англий', 'разговорный клуб'], 4, ('english',), 'Для занятий английским рекомендую преподавателя. Можно выбрать индивидуальный урок или разговорный клуб.'),
+                 (['массаж'], 5, ('massage',), 'По расслабляющему массажу можно обратиться к массажисту. При боли или травме сначала обратитесь к врачу: этот помощник не ставит диагнозов.'),
+                 (['фото', 'фотосъём', 'портретную съёмку'], 6, ('portrait', 'photo-lessons'), 'Специалист проводит фотосессии и групповые мастер-классы. При записи на мастер-класс выберите количество мест.')]
         if any(x in message for x in ['газ', 'пожар', 'задыха', 'груд', 'искрит']):
             return jsonify(reply='Это может быть экстренная ситуация. При непосредственной опасности звоните 112. Обычная запись к специалисту не заменяет экстренную помощь.', specialist_id=None)
         for words, seed_id, category_ids, reply in rules:
@@ -942,8 +946,11 @@ def create_app(test_config=None):
                     if match['seed_key'] is None:
                         reply = 'В каталоге есть специалист с подходящей услугой.'
                     return jsonify(reply=reply, specialist_id=match['specialist_id'], service_id=match['service_id'])
-                return jsonify(reply='Специалист этой категории сейчас недоступен. Попробуйте поискать в каталоге позже.', specialist_id=None)
-        return jsonify(reply='Расскажите чуть подробнее: нужна помощь с ремонтом дома, стрижкой, английским, массажем или фотографией? Я подберу категорию и предложу специалиста.', specialist_id=None)
+                return jsonify(reply=unavailable, specialist_id=None)
+        if data.get('clarified') is True:
+            return jsonify(reply=unavailable, specialist_id=None)
+        return jsonify(reply='Расскажите чуть подробнее: нужна помощь с ремонтом дома, стрижкой, английским, массажем или фотографией? Я подберу категорию и предложу специалиста.',
+                       specialist_id=None, needs_clarification=True)
 
     @app.get('/api/master')
     @auth('master')
@@ -958,8 +965,9 @@ def create_app(test_config=None):
                 FROM slots s JOIN services v ON v.id=s.service_id WHERE v.specialist_id=? AND v.deleted=0 AND s.booking_mode='manual' AND s.starts_at>? ORDER BY s.starts_at''', (user['specialist_id'], now().isoformat(timespec='minutes'))).fetchall()
             schedule = schedule_for(c, user['specialist_id'])
             categories = category_groups(c)
+            profile = c.execute('SELECT booking_phone FROM specialists WHERE id=?', (user['specialist_id'],)).fetchone()
         result = dict(services=[service_details(r) for r in services], slots=[dict(r) for r in slots],
-                      categories=categories)
+                      categories=categories, booking_phone=profile['booking_phone'] if profile else None)
         if schedule:
             result['schedule'] = schedule
         return jsonify(result)
@@ -988,9 +996,11 @@ def create_app(test_config=None):
                 result = op.previous()
                 if result is not None:
                     return jsonify(result), 201
-                fields = service_fields(c, request.get_json())
-                if not c.execute('SELECT 1 FROM specialists WHERE id=? AND deleted=0', (user['specialist_id'],)).fetchone():
+                profile = c.execute('SELECT booking_phone FROM specialists WHERE id=? AND deleted=0',
+                                    (user['specialist_id'],)).fetchone()
+                if not profile:
                     return fail('Профиль специалиста не найден', 404)
+                fields = service_fields(c, request.get_json(), profile_phone=profile['booking_phone'])
                 ident = c.execute('''INSERT INTO services(specialist_id,title,price,duration,mode,category_id,
                     service_address,contact_phone,contact_instructions,moderation_status)
                     VALUES(?,?,?,?,?,?,?,?,?,'pending')''', (user['specialist_id'], *fields.values())).lastrowid
@@ -1138,10 +1148,25 @@ def create_app(test_config=None):
                 if not current_user or current_user['role'] != 'master':
                     return fail('Недостаточно прав', 403)
                 data = request.get_json()
-                if not isinstance(data, dict) or set(data) - (set(PROFILE_FIELDS) - {'name', 'category_group_id'}):
+                if not isinstance(data, dict) or set(data) - ((set(PROFILE_FIELDS) - {'name', 'category_group_id'}) | {'booking_phone'}):
                     return fail('Некорректные поля профиля специалиста')
                 values = profile_values(c, {**data, 'name': current_user['name']})
                 values.pop('name')
+                if 'booking_phone' in data:
+                    raw_phone = data['booking_phone']
+                    if raw_phone is not None and (not isinstance(raw_phone, str) or len(raw_phone) > 32):
+                        return fail('Проверьте контактный телефон')
+                    raw_phone = (raw_phone or '').strip()
+                    phone = normalize_phone(raw_phone) if raw_phone else None
+                    if raw_phone and not phone:
+                        return fail('Укажите российский номер телефона в формате +7 (___) ___-__-__')
+                    if not phone and c.execute('''SELECT 1 FROM services v JOIN specialists p ON p.id=v.specialist_id
+                            WHERE v.specialist_id=? AND v.deleted=0 AND p.booking_phone IS NOT NULL
+                            AND (NULLIF(v.contact_phone, '') IS NULL OR
+                                (v.draft_status='pending' AND json_type(v.draft, '$.contact_phone')='null'))
+                            LIMIT 1''', (current_user['specialist_id'],)).fetchone():
+                        return fail('Укажите отдельные номера для услуг, которые используют телефон профиля')
+                    values['booking_phone'] = phone
                 assignments = ','.join(key + '=?' for key in values)
                 changed = c.execute(f'UPDATE specialists SET {assignments} WHERE id=? AND deleted=0',
                                     (*values.values(), current_user['specialist_id'])).rowcount
@@ -1151,7 +1176,7 @@ def create_app(test_config=None):
             if not profile:
                 return fail('Профиль специалиста не найден', 404)
             groups = c.execute('SELECT id,name FROM service_categories WHERE parent_id IS NULL AND archived=0').fetchall()
-        return jsonify(profile={key: profile[key] for key in PROFILE_FIELDS}, categories=[dict(group) for group in groups])
+        return jsonify(profile={key: profile[key] for key in (*PROFILE_FIELDS, 'booking_phone')}, categories=[dict(group) for group in groups])
 
     @app.route('/api/admin/users/<int:ident>', methods=['DELETE'])
     @app.post('/api/admin/users/<int:ident>/role')
@@ -1304,7 +1329,7 @@ def create_app(test_config=None):
         if status not in ('pending', 'approved', 'rejected', 'all'):
             return fail('Некорректный статус заявки')
         with db() as c:
-            applications = c.execute("""SELECT v.*,p.name specialist,
+            applications = c.execute("""SELECT v.*,p.name specialist,p.booking_phone,
                     COALESCE(v.draft_status,v.moderation_status) application_status
                 FROM services v JOIN specialists p ON p.id=v.specialist_id
                 WHERE v.deleted=0 AND (?='all' OR COALESCE(v.draft_status,v.moderation_status)=?)
@@ -1314,6 +1339,8 @@ def create_app(test_config=None):
         result = []
         for row in applications:
             service = {**dict(row), **(service_details(row)['draft'] or {})}
+            profile_phone = service.pop('booking_phone')
+            service['contact_phone'] = service['contact_phone'] or profile_phone
             service['category_direction'], service['category_name'] = labels.get(service['category_id'], (None, None))
             result.append(service)
         return jsonify(applications=result)

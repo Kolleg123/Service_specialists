@@ -7,8 +7,9 @@ from backend.auth.phone import normalize_phone
 PUBLIC_SERVICE = "p.active=1 AND v.active=1 AND v.deleted=0 AND v.moderation_status='approved'"
 FIELDS = ('title', 'price', 'duration', 'mode', 'category_id')
 CONTACT_FIELDS = ('service_address', 'contact_phone', 'contact_instructions')
-PUBLIC_DETAILS = """v.service_address,
-    (v.contact_phone IS NOT NULL OR v.contact_instructions IS NOT NULL) AS has_contact"""
+BOOKING_PHONE = "COALESCE(NULLIF(v.contact_phone, ''), p.booking_phone)"
+PUBLIC_DETAILS = f"""v.service_address,
+    ({BOOKING_PHONE} IS NOT NULL OR v.contact_instructions IS NOT NULL) AS has_contact"""
 
 
 class ModerationError(Exception):
@@ -17,7 +18,7 @@ class ModerationError(Exception):
         self.status = status
 
 
-def service_fields(connection, data, existing=None):
+def service_fields(connection, data, existing=None, *, profile_phone=None):
     title, price, duration, mode, category_id = (data.get(key) for key in FIELDS)
     if (not isinstance(title, str) or not 3 <= len(title.strip()) <= 100
             or type(price) is not int or not 0 <= price <= 1000000
@@ -35,7 +36,7 @@ def service_fields(connection, data, existing=None):
         ('contact_phone', 'контактный телефон', 32),
         ('contact_instructions', 'инструкции для клиента', 1000),
     ):
-        value = data.get(key) if key == 'contact_phone' else data.get(key, previous.get(key))
+        value = data.get(key, previous.get(key))
         if value is not None and (not isinstance(value, str) or len(value.strip()) > limit):
             raise ModerationError(f'Проверьте поле «{label}» (до {limit} символов)')
         fields[key] = (value.strip() or None) if value is not None else None
@@ -49,7 +50,9 @@ def service_fields(connection, data, existing=None):
         raise ModerationError('Укажите адрес оказания услуги (от 5 до 250 символов)')
     phone = fields['contact_phone']
     if not phone:
-        raise ModerationError('Укажите контактный телефон')
+        if not profile_phone:
+            raise ModerationError('Укажите контактный телефон в профиле специалиста или для этой услуги')
+        return fields
     normalized = normalize_phone(phone)
     if normalized:
         fields['contact_phone'] = normalized
@@ -87,7 +90,8 @@ def manage_service(connection, specialist_id, service_id, data, action, clock):
                            (service_id,))
         return
     current = service_details(service)
-    fields = service_fields(connection, data, current['draft'] or current)
+    profile = connection.execute('SELECT booking_phone FROM specialists WHERE id=?', (specialist_id,)).fetchone()
+    fields = service_fields(connection, data, current['draft'] or current, profile_phone=profile['booking_phone'])
     if service['moderation_status'] == 'approved':
         connection.execute("""UPDATE services SET draft=?,draft_status='pending',draft_reason=NULL,
             revision=revision+1 WHERE id=?""", (json.dumps(fields, ensure_ascii=False), service_id))
