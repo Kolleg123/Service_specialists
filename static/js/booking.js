@@ -60,6 +60,55 @@ function renderMasterSchedule(root, {schedule, services, slots}) {
  }
  const workingDay = day => schedule?.weekdays.includes(day.getUTCDay() || 7);
  const form = $('#slot-form', root);
+ const list = $('.schedule-list', root);
+ const renderManualSlots = () => {
+  const daySlots = slotsByDate.get(masterScheduleDate) ?? [];
+  list.innerHTML = daySlots.length ? daySlots.map(slot => `<article class="schedule-row">
+   <div class="schedule-slot-info">
+    <strong>${time(slot.starts_at)}</strong>
+    <p>${esc(slot.service)}</p>
+    ${slot.active ? '' : '<span class="schedule-slot-status">Закрыт</span>'}
+   </div>
+   <span>${slot.booked} / ${slot.capacity} мест занято</span>
+   <button type="button" class="button outline" data-slot-action="${slot.id}" ${slot.pending ? 'disabled' : ''}>
+    ${slot.active ? 'Закрыть слот' : 'Открыть слот'}
+   </button>
+   <p class="form-error" role="alert">${esc(slot.actionError)}</p>
+  </article>`).join('') : '<p class="muted">На эту дату слотов нет.</p>';
+
+  for (const slot of daySlots) {
+   const selector = `[data-slot-action="${slot.id}"]`;
+   const button = $(selector, list);
+   button.onclick = async () => {
+    if (slot.pending) return;
+    const opening = !slot.active;
+    slot.pending = true;
+    slot.actionError = '';
+    button.disabled = true;
+    $('.form-error', button.closest('.schedule-row')).textContent = '';
+    try {
+     await api(`/master/slots/${slot.id}/${opening ? 'open' : 'close'}`, {});
+    } catch (error) {
+     slot.pending = false;
+     slot.actionError = error.message;
+     const current = $(selector, list);
+     if (current?.isConnected) {
+      current.disabled = false;
+      $('.form-error', current.closest('.schedule-row')).textContent = slot.actionError;
+     }
+     return;
+    }
+    slot.pending = false;
+    slot.active = opening;
+    const current = $(selector, list);
+    if (current?.isConnected) {
+     renderManualSlots();
+     if (current === button && document.activeElement === document.body) $(selector, list).focus({preventScroll:true});
+    }
+    toast(opening ? 'Слот открыт' : 'Слот закрыт', 'success');
+   };
+  }
+ };
  const renderMonth = () => {
   const selected = new Date(masterScheduleDate + 'T00:00:00Z');
   const first = new Date(selected);
@@ -96,8 +145,6 @@ function renderMasterSchedule(root, {schedule, services, slots}) {
 
   $('#schedule-day-title', root).textContent = selected.toLocaleDateString('ru-RU',
    {dateStyle:'full', timeZone:'UTC'});
-  const list = $('.schedule-list', root);
-  const daySlots = slotsByDate.get(masterScheduleDate) ?? [];
   if (schedule) {
    list.innerHTML = workingDay(selected) ?
     `<p>Рабочие часы: ${esc(schedule.opens_at)}–${esc(schedule.closes_at)}</p>
@@ -105,23 +152,7 @@ function renderMasterSchedule(root, {schedule, services, slots}) {
      ${schedule.mode === 'day' ? `<p>Дневной лимит: ${schedule.daily_limit} записей</p>` : ''}` :
     '<p class="muted">Выходной по расписанию.</p>';
   } else {
-   list.innerHTML = daySlots.length ? daySlots.map(slot => `<article class="schedule-row ${slot.active ? '' : 'inactive'}">
-    <div><strong>${time(slot.starts_at)}</strong><p>${esc(slot.service)}</p></div>
-    <span>${slot.booked} / ${slot.capacity} мест занято</span>
-    ${slot.active ? `<button data-close-slot="${slot.id}" class="button outline">Закрыть слот</button>` :
-     '<span class="muted">Закрыт</span>'}</article>`).join('') : '<p class="muted">На эту дату слотов нет.</p>';
-   for (const button of $$('[data-close-slot]', list)) button.onclick = async () => {
-    button.disabled = true;
-    try {
-     await api('/master/slots/' + button.dataset.closeSlot + '/close', {});
-     await dashboard();
-     toast('Слот закрыт', 'success');
-    } catch (error) {
-     toast(error.message, 'error');
-    } finally {
-     button.disabled = false;
-    }
-   };
+   renderManualSlots();
    const start = form.elements.starts_at;
    form.hidden = masterScheduleDate < today;
    start.value = masterScheduleDate > today ? masterScheduleDate + 'T09:00' : '';
