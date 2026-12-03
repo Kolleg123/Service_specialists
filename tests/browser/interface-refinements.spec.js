@@ -95,6 +95,14 @@ test('master calendar keeps Kirov dates and shows slots on the selected day', as
    await page.getByRole('button', {name:'Моё расписание'}).click();
    const month = page.locator('.calendar-navigation h3');
    await expect(month).toBeVisible();
+   const navigation = page.locator('.calendar-navigation');
+   expect(await navigation.evaluate(node => {
+    const title = node.querySelector('h3').getBoundingClientRect();
+    return [...node.querySelectorAll('button')].every(button => {
+     const box = button.getBoundingClientRect();
+     return box.right <= title.left || box.left >= title.right || box.top >= title.bottom;
+    });
+   })).toBe(true);
    const firstMonth = await month.textContent();
    await page.getByRole('button', {name:'Следующий месяц'}).click();
    await expect(month).not.toHaveText(firstMonth);

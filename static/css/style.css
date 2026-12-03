@@ -695,12 +695,14 @@ details[open]>summary::after{content:'−' / ''}
 
 .master-schedule{display:grid;grid-template-columns:minmax(0,23rem) minmax(0,1fr);gap:16px;align-items:start}
 .schedule-calendar,.schedule-day{min-width:0}
-.calendar-navigation{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px;align-items:center;margin-bottom:12px}
-.calendar-navigation h3{text-align:center;font-size:16px}
+.calendar-navigation{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:center;margin-bottom:12px}
+.calendar-navigation h3{grid-area:1/1/2/-1;text-align:center;font-size:16px}
 .calendar-navigation h3::first-letter{text-transform:uppercase}
 .calendar-navigation .button{min-height:44px;padding:7px 8px;white-space:normal;text-align:center;font-size:12px}
 .calendar-navigation .calendar-short-label{display:none}
 @media(max-width:560px){
+ .calendar-navigation{grid-template-columns:auto minmax(0,1fr) auto;gap:6px}
+ .calendar-navigation h3{grid-area:1/2}
  .calendar-navigation .button span:first-child{display:none}
  .calendar-navigation .calendar-short-label{display:inline}
 }
