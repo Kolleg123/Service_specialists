@@ -67,7 +67,9 @@ for (const width of [360, 390]) {
   await expect(page.locator('#booking-flow').getByText(/UTC\+3/)).toHaveCount(1);
   expect(await page.locator('#modal').evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
   await page.locator('#confirm-booking').click();
-  await page.getByRole('button', {name:'Клиент', exact:true}).click();
+  await page.getByLabel('Логин или почта').fill('ivan');
+  await page.getByLabel('Пароль', {exact:true}).fill('Demo2026!');
+  await page.locator('#login-form').getByRole('button', {name:'Войти'}).click();
   await page.locator('#confirm-booking').click();
   await expect(page.locator('#toast')).toContainText('Вы записаны');
   const booking = page.locator('.booking-row').filter({hasText:'Анна Лебедева'}).first();
