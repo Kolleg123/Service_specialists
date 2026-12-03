@@ -114,7 +114,7 @@ test('specialist updates their public name and photo, and admin removes only the
    await expect(page.locator('#avatar-preview img')).toBeVisible();
    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
    await page.getByRole('button', {name:'Изменить данные'}).click();
-   await expect(page.getByLabel('ФИО')).toBeFocused();
+   await expect(page.getByRole('textbox', {name:'ФИО', exact:true})).toBeFocused();
    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
    await page.locator('#cancel-profile-edit').click();
   }
