@@ -1,0 +1,11 @@
+[Unit]
+Description=Process Svobodno notifications every minute
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=1s
+Persistent=true
+Unit=svobodno-notifications.service
+
+[Install]
+WantedBy=timers.target
