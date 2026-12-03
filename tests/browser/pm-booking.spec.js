@@ -44,7 +44,8 @@ async function configure(page, mode, specialist = 'Преподаватель') 
 
 async function chooseLesson(page, mode) {
   await loginCustomer(page);
-  await page.getByRole('link', { name: 'Найти специалиста', exact: true }).click();
+  const navigation = page.getByRole('navigation', {name:'Основная навигация'});
+  await navigation.getByRole('link', {name:'Найти специалиста', exact:true}).click();
   await page.getByRole('button', { name: 'Профиль: Анна Лебедева' }).click();
   await page.locator('#choose-date').click();
   await page.locator('[data-day]').first().click();

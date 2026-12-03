@@ -10,9 +10,15 @@ async function post(page, path, data) {
  return page.request.post('/api' + path, {data, headers: {'X-CSRF-Token': csrf}});
 }
 
-async function register(page, email) {
+async function expectCentered(page, selector) {
+ const card = await page.locator('.profile-settings').boundingBox();
+ const control = await page.locator(selector).boundingBox();
+ expect(Math.abs(control.x + control.width / 2 - card.x - card.width / 2)).toBeLessThan(3);
+}
+
+async function register(page, email, name = 'Тестовый пользователь') {
  await page.goto('/');
- const registration = await post(page, '/register', {name:'Тестовый пользователь', username:email.split('@')[0].replace(/[^a-z0-9]/gi,'').slice(0,20), email, password:'BrowserTest123'});
+ const registration = await post(page, '/register', {name, username:email.split('@')[0].replace(/[^a-z0-9]/gi,'').slice(0,20), email, password:'BrowserTest123'});
  expect(registration.status()).toBe(200);
  await page.goto('/#dashboard');
  await page.reload();
@@ -20,8 +26,24 @@ async function register(page, email) {
 }
 
 test('password recovery opened from a profile prefills the account email', async ({page}) => {
- const email = 'profile-recovery@example.test';
- await register(page, email);
+ const email = 'profile-recovery-with-a-long-local-part-for-mobile@example.test';
+ const name = 'Александра Константинопольская Александровна';
+ await page.setViewportSize({width:360, height:900});
+ await register(page, email, name);
+ await expect(page.locator('#avatar-preview')).toHaveText('А');
+ await expect(page.locator('#profile-view')).toContainText(name);
+ await expect(page.locator('#profile-view')).toContainText(email);
+ await expectCentered(page, '#avatar-preview');
+ await expectCentered(page, '.file-button');
+ await expectCentered(page, '#avatar-form button[type=submit]');
+ await expectCentered(page, '#edit-profile');
+ await page.getByRole('button', {name:'Изменить данные'}).click();
+ const form = page.locator('#profile-form');
+ await expect(form.locator('[name=name]')).toHaveValue(name);
+ await expect(form.locator('[name=email]')).toHaveValue(email);
+ await expect(form.locator('.profile-form-actions')).toHaveCSS('justify-content', 'center');
+ expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+ await page.locator('#cancel-profile-edit').click();
  await page.getByRole('button', {name:'Изменить пароль', exact:true}).click();
  await page.locator('#profile-forgot-password').click();
  const emailInput = page.locator('#reset-request-form').getByLabel('Электронная почта');
@@ -112,6 +134,11 @@ test('specialist updates their public name and photo, and admin removes only the
   for (const width of [360, 390, 1440]) {
    await page.setViewportSize({width, height:900});
    await expect(page.locator('#avatar-preview img')).toBeVisible();
+   if (width <= 560) {
+    await expectCentered(page, '#avatar-preview');
+    await expectCentered(page, '#remove-avatar');
+    await expectCentered(page, '#edit-profile');
+   }
    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
    await page.getByRole('button', {name:'Изменить данные'}).click();
    await expect(page.getByRole('textbox', {name:'ФИО', exact:true})).toBeFocused();

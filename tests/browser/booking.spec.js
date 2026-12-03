@@ -205,7 +205,7 @@ test('selected slot and booking form stay available after signing in', async ({p
   await page.getByRole('button', {name:'Войти и записаться'}).click();
   await page.getByLabel('Логин').fill('client');
   await page.getByLabel('Пароль').fill('Demo2026!');
-  await page.getByRole('button', {name:'Войти →'}).click();
+  await page.getByRole('button', {name:'Войти', exact:true}).click();
   await expect(page.locator('#booking-flow')).toBeVisible();
   await expect(page.locator('.confirmation-summary')).toHaveText(summary);
   await expect(page.locator('#book-form textarea[name="note"]')).toHaveValue('Проверка сохранения комментария');
