@@ -19,7 +19,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from backend.bookings.payments import Payments
 from backend.bookings.travel_address import AddressError, TravelAddresses
 from backend.bookings.schedule import save_schedule, schedule_for
-from backend.bookings.service import BookingError, available_slots, check_manual_slot, create_booking
+from backend.bookings.service import BookingError, available_slots, check_manual_slot, create_booking, slot_interval
 from backend.bookings.lifecycle import (CUSTOMER_ROLES, booking_interval, booking_policy, cancellation_reason,
                                store_transition, transition_booking, upcoming_master_bookings)
 from backend.auth.password_recovery import RecoveryDelivery
@@ -1061,18 +1061,41 @@ def create_app(test_config=None):
             result = op.save(dict(ok=True, id=ident))
         return jsonify(result), 201
 
-    @app.post('/api/master/slots/<int:ident>/close')
+    @app.post('/api/master/slots/<int:ident>/<any(close,open):action>')
     @auth('master')
-    def close_slot(user, ident):
+    def set_slot_state(user, ident, action):
+        if not valid_sqlite_id(ident):
+            return fail('Слот не найден', 404)
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
             require_current_role(c, user)
-            slot = c.execute('SELECT s.id FROM slots s JOIN services v ON v.id=s.service_id WHERE s.id=? AND v.specialist_id=? AND s.booking_mode="manual"', (ident, user['specialist_id'])).fetchone()
+            specialist_id = user['specialist_id']
+            slot = c.execute("""SELECT s.*,v.duration,v.mode,v.active service_active,v.deleted service_deleted
+                FROM slots s JOIN services v ON v.id=s.service_id
+                WHERE s.id=? AND v.specialist_id=? AND s.booking_mode='manual'""",
+                             (ident, specialist_id)).fetchone()
             if not slot:
                 return fail('Слот не найден', 404)
-            if c.execute('SELECT id FROM bookings WHERE slot_id=? AND status="confirmed"', (ident,)).fetchone():
+            opening = action == 'open'
+            if opening:
+                try:
+                    starts, ends = slot_interval(slot)
+                    current_time = now()
+                    if not current_time < starts <= current_time + timedelta(days=365):
+                        return fail('Открыть можно только будущий слот в пределах ближайшего года', 409)
+                    if schedule_for(c, specialist_id) is not None:
+                        return fail('Для ручных слотов переключите режим расписания', 409)
+                    if not slot['service_active'] or slot['service_deleted']:
+                        return fail('Услуга недоступна', 409)
+                    if (ends - starts != timedelta(minutes=slot['duration']) or not 1 <= slot['capacity'] <= 50
+                            or slot['mode'] != 'Группа' and slot['capacity'] != 1):
+                        return fail('Параметры услуги изменились. Добавьте новый слот.', 409)
+                    check_manual_slot(c, specialist_id, starts, ends, shared_slot=ident)
+                except BookingError as error:
+                    return fail(str(error), error.status)
+            elif c.execute("SELECT 1 FROM bookings WHERE slot_id=? AND status='confirmed'", (ident,)).fetchone():
                 return fail('Сначала отмените активные записи на этот слот', 409)
-            c.execute('UPDATE slots SET active=0 WHERE id=?', (ident,))
+            c.execute('UPDATE slots SET active=? WHERE id=?', (int(opening), ident))
         return jsonify(ok=True)
 
     @app.get('/api/support')

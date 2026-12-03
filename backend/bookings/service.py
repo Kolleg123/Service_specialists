@@ -56,7 +56,7 @@ def interval_is_free(intervals, start, end, shared_slot=None):
                for ident, busy_start, busy_end in intervals)
 
 
-def check_manual_slot(connection, specialist_id, start, end):
+def check_manual_slot(connection, specialist_id, start, end, *, shared_slot=None):
     manual = connection.execute("""SELECT s.id,s.starts_at,s.ends_at,v.duration
         FROM slots s JOIN services v ON v.id=s.service_id
         WHERE v.specialist_id=? AND v.deleted=0 AND s.active=1 AND s.booking_mode='manual'""",
@@ -66,7 +66,7 @@ def check_manual_slot(connection, specialist_id, start, end):
         intervals.extend(_occupied_intervals(connection, specialist_id))
     except BookingError:
         raise BookingError('В расписании специалиста обнаружена некорректная дата', 409) from None
-    if not interval_is_free(intervals, start, end):
+    if not interval_is_free(intervals, start, end, shared_slot=shared_slot):
         raise BookingError('Этот интервал пересекается с другим слотом или записью', 409)
 
 

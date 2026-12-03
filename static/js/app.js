@@ -580,7 +580,7 @@ async function renderDashboard(background) {
    }
   }
   if ($('#modal[open], #support-dialog[open]') ||
-      previousRoot.querySelector('form[data-dirty], form :is(input,textarea,select):focus, .select-trigger:focus, .select-trigger[aria-expanded=true], form button:disabled')) return;
+      previousRoot.querySelector('form[data-dirty], form :is(input,textarea,select):focus, .select-trigger:focus, .select-trigger[aria-expanded=true], form button:disabled, .schedule-row button:disabled')) return;
  }
  dashboardSnapshot = snapshot;
  const openApplications = new Set($$('details[open][data-application-key]', previousRoot ?? document)
