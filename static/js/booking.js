@@ -28,9 +28,9 @@ function renderMasterSchedule(root, {schedule, services, slots}) {
   <div class="master-schedule">
    <section class="panel schedule-calendar" aria-label="Календарь расписания">
     <div class="calendar-navigation">
-     <button type="button" class="button outline" data-calendar-move="-1" aria-label="Предыдущий месяц">←</button>
+     <button type="button" class="button outline" data-calendar-move="-1" aria-label="Предыдущий месяц"><span>Предыдущий месяц</span><span class="calendar-short-label">Предыдущий</span></button>
      <h3 aria-live="polite"></h3>
-     <button type="button" class="button outline" data-calendar-move="1" aria-label="Следующий месяц">→</button>
+     <button type="button" class="button outline" data-calendar-move="1" aria-label="Следующий месяц"><span>Следующий месяц</span><span class="calendar-short-label">Следующий</span></button>
     </div>
     <div class="calendar-grid calendar-weekdays" aria-hidden="true">${WEEKDAYS.map(day => `<span>${day}</span>`).join('')}</div>
     <div class="calendar-grid calendar-days" role="group" aria-label="Дни месяца"></div>
@@ -402,7 +402,7 @@ class BookingFlow {
       content.innerHTML = `<h3 tabindex="-1">1. Выберите услугу</h3><p class="bio">${esc(s.bio)}</p>
         <details class="education"><summary>Опыт, образование и навыки</summary><p>${esc(s.education)}</p><div class="tags">${s.skills.split(',').map(x => `<span>${esc(x)}</span>`).join('')}</div></details>
         <details class="profile-reviews"><summary>${reviewCount(s.reviews.length)}</summary>${s.reviews.length ? s.reviews.map(r => `<article class="review"><div><strong>${esc(r.name)}</strong><span class="stars">${'★'.repeat(r.rating)}</span></div><p>${esc(r.content)}</p><small>${date(r.created_at)} · Подтверждённая встреча</small></article>`).join('') : '<p class="muted">Пока нет опубликованных отзывов.</p>'}</details>
-        ${this.service ? `<div class="service-summary"><strong>${esc(this.service.title)}</strong><span>${this.service.duration} мин · ${this.service.mode}</span><b>${money(this.service.price)}</b></div>${this.ownProfile ? '<p>Записаться на собственную услугу нельзя.</p>' : `<button id="choose-date" class="button full">Выбрать ${this.dateOnly ? 'дату' : 'дату и время'} →</button>`}` : '<div class="empty compact">У специалиста пока нет доступных услуг.</div>'}`;
+        ${this.service ? `<div class="service-summary"><strong>${esc(this.service.title)}</strong><span>${this.service.duration} мин · ${this.service.mode}</span><b>${money(this.service.price)}</b></div>${this.ownProfile ? '<p>Записаться на собственную услугу нельзя.</p>' : `<button id="choose-date" class="button full">Выбрать ${this.dateOnly ? 'дату' : 'дату и время'}</button>`}` : '<div class="empty compact">У специалиста пока нет доступных услуг.</div>'}`;
       if ($('#choose-date')) $('#choose-date').onclick = () => { this.step = 2; this.refresh(); };
     } else if (this.step === 2) {
       this.renderTimes(content);
@@ -432,14 +432,14 @@ class BookingFlow {
     content.insertAdjacentHTML('beforeend', '<p class="timezone-note">Время Кирова · UTC+3.</p>');
     const pageSize = 4;
     const pageDays = days.slice(this.page * pageSize, (this.page + 1) * pageSize);
-    content.insertAdjacentHTML('beforeend', `<div class="date-navigation"><button id="previous-dates" class="button outline" aria-label="Предыдущие даты" ${this.page === 0 ? 'disabled' : ''}>← Назад</button><strong aria-live="polite">${date(pageDays[0])} — ${date(pageDays.at(-1))}</strong><button id="next-dates" class="button outline" aria-label="Следующие даты" ${(this.page + 1) * pageSize >= days.length ? 'disabled' : ''}>Далее →</button></div>
+    content.insertAdjacentHTML('beforeend', `<div class="date-navigation"><button id="previous-dates" class="button outline" aria-label="Предыдущие даты" ${this.page === 0 ? 'disabled' : ''}>Назад</button><strong aria-live="polite">${date(pageDays[0])} — ${date(pageDays.at(-1))}</strong><button id="next-dates" class="button outline" aria-label="Следующие даты" ${(this.page + 1) * pageSize >= days.length ? 'disabled' : ''}>Далее</button></div>
       <div class="date-grid" role="group" aria-label="Доступные даты">${pageDays.map(d => `<button data-day="${d}" aria-pressed="${this.day === d}"><b>${Number(d.slice(8))}</b><span>${new Date(d + 'T12:00:00Z').toLocaleDateString('ru-RU', {month:'short', weekday:'short', timeZone:'UTC'})}</span></button>`).join('')}</div>
       <p class="date-range">Расписание опубликовано до ${date(days.at(-1))}.</p>
       <label class="field date-jump">Перейти к дате<input id="jump-date" type="date" min="${days[0]}" max="${days.at(-1)}" value="${this.day || ''}"></label>
       ${this.dateOnly ? (this.slot ? `<section class="booking-availability" tabindex="-1"><h4>Дата доступна</h4>
         ${this.slot.remaining !== undefined ? `<p>Свободных мест: ${this.slot.remaining}</p>` : ''}</section>` : '') :
         `<section class="booking-availability" tabindex="-1">${this.day ? '<h4>Доступное время</h4>' : ''}<div id="times"  class="time-grid" role="group" aria-label="Свободное время">${this.day ? this.slots.filter(s => s.starts_at.startsWith(this.day)).map(s => `<button class="slot ${this.slot && this.slotKey(this.slot) === this.slotKey(s) ? 'selected' : ''}" data-slot="${this.slotKey(s)}" aria-pressed="${this.slot && this.slotKey(this.slot) === this.slotKey(s)}" ${s.remaining < 1 ? 'disabled' : ''}>${time(s.starts_at)}<small>${s.remaining > 0 ? s.capacity > 1 ? `${s.remaining} из ${s.capacity} мест` : `${s.duration} мин` : 'Мест нет'}</small></button>`).join('') : '<p class="muted">Сначала выберите дату выше.</p>'}</div></section>`}
-      <div id="booking-details">${this.slot ? `<div class="service-summary"><strong>${date(this.slot.starts_at)}${this.dateOnly ? '' : ' · ' + time(this.slot.starts_at)}</strong><span>${this.slot.duration} мин · ${esc(this.slot.service)}</span><b>${money(this.slot.price)}</b></div><button id="to-confirmation" class="button full">Продолжить →</button>` : ''}</div>`);
+      <div id="booking-details">${this.slot ? `<div class="service-summary"><strong>${date(this.slot.starts_at)}${this.dateOnly ? '' : ' · ' + time(this.slot.starts_at)}</strong><span>${this.slot.duration} мин · ${esc(this.slot.service)}</span><b>${money(this.slot.price)}</b></div><button id="to-confirmation" class="button full">Продолжить</button>` : ''}</div>`);
     const turnPage = offset => {
       this.page += offset;
       this.day = null;
@@ -490,7 +490,7 @@ class BookingFlow {
       ${s.mode === 'Выезд' ? '<div class="travel-address"></div>' : ''}
       <label class="field">Комментарий (необязательно)<textarea name="note" maxlength="1000" placeholder="Что важно знать специалисту?">${esc(this.fields.note)}</textarea></label>
       <p class="form-error" role="alert"></p>
-      <div class="booking-total"><span>Итого <strong id="total-price">${money(s.price * this.fields.quantity)}</strong></span><button id="confirm-booking" class="button" ${bookingBlocked ? 'disabled' : ''}>${this.pendingConfirmation ? 'Проверить запись' : state.user ? 'Подтвердить запись' : 'Войти и записаться'} →</button></div>
+      <div class="booking-total"><span>Итого <strong id="total-price">${money(s.price * this.fields.quantity)}</strong></span><button id="confirm-booking" class="button" ${bookingBlocked ? 'disabled' : ''}>${this.pendingConfirmation ? 'Проверить запись' : state.user ? 'Подтвердить запись' : 'Войти и записаться'}</button></div>
       <p class="muted">${this.ownProfile ? 'Записаться на собственную услугу нельзя.' : bookingBlocked ? 'Для записи войдите как клиент.' : 'Перед подтверждением мы ещё раз проверим свободные места.'}</p></form>`;
     const form = $('#book-form');
     if (this.pendingConfirmation) {
